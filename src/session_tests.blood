@@ -1,0 +1,37 @@
+/// Runs a real shell on commands of our own. It gets an empty environment and reads no
+/// configuration.
+namespace bloodshot
+
+test "a shell session" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let o = Options.new()
+        let m = CellMetrics {
+            cell_w: 10, cell_h: 20, glyph_x: 0, baseline: 16, char_top: 0, strike_y: 10, line_w: 1, font_size: 16,
+        }
+        let env: Vec<(str, str)> = [("PS1", "> "), ("TERM", "xterm-256color"), ("WORD", "from env")]
+        let s = Session.start(o, env, Grid { cols: 40, rows: 6 }, m)?
+        let outcome = try {
+            s.settle()?
+            s.roll(true)
+            s.wait(50 * NS_PER_MS)?
+            for c in "echo $$((6*7)) \"$$WORD\"".chars() { s.type_char(c) }
+            s.press(plain_key(.Enter))
+            s.wait_for("\n42 from env", true, 5 * NS_PER_SEC)?
+            for c in "stty size".chars() { s.type_char(c) }
+            s.press(plain_key(.Enter))
+            // A pattern matches anywhere, as in VHS.
+            s.wait_for("6 4", true, 5 * NS_PER_SEC)?
+            s.wait_for(o.wait_pattern, false, 5 * NS_PER_SEC)?
+            s.wait(200 * NS_PER_MS)?
+            std.text.join(s.lines(), "\n")
+        } catch { Fault { msg } => "failed: $msg" }
+        let late = try { s.wait_for("never", false, 50 * NS_PER_MS)?; "" } catch { Fault { msg } => msg }
+        let film = s.close()
+        assert outcome.contains("42 from env")
+        assert outcome.contains("6 40")
+        assert late.contains("timeout waiting")
+        // 50 frames a second for at least the 300 ms waited for above.
+        assert film.timeline.len() >= 14
+        assert film.sheets.len() >= 2
+    }
+}

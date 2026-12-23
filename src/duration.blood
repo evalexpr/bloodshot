@@ -1,0 +1,46 @@
+/// Tape durations (`500ms`, `1.5s`, `2m`) in nanoseconds.
+namespace bloodshot
+
+pub const NS_PER_MS: u64 = 1_000_000
+pub const NS_PER_SEC: u64 = 1_000_000_000
+
+/// Parses a decimal number with a unit, exactly: `.5s` is 500,000,000 ns.
+pub fn parse_duration(text: str) -> Option<u64> {
+    let digits_end: u64 = 0
+    while digits_end < text.len() && (is_digit(text.byte(digits_end)) || text.byte(digits_end) == '.') {
+        digits_end += 1
+    }
+    let unit: view str = text[digits_end..]
+    let scale: u64 = match unit {
+        "ms" => NS_PER_MS,
+        "s" => NS_PER_SEC,
+        "m" => 60 * NS_PER_SEC,
+        "h" => 3600 * NS_PER_SEC,
+        _ => return .None,
+    }
+    let whole: u64 = 0
+    let frac: u64 = 0
+    let frac_unit: u64 = scale
+    let digits: u64 = 0
+    let dotted = false
+    for i in 0..digits_end {
+        let c = text.byte(i)
+        if c == '.' {
+            if dotted { return .None }
+            dotted = true
+            continue
+        }
+        digits += 1
+        let d = (c - '0').to_u64()
+        if dotted {
+            frac_unit = frac_unit / 10
+            frac += d * frac_unit
+        } else {
+            // A century is long enough for a tape, and keeps the sum in range.
+            if whole > 4_000_000_000 / 10 { return .None }
+            whole = whole * 10 + d
+        }
+    }
+    if digits == 0 || whole > 3_000_000_000 * NS_PER_SEC / scale { return .None }
+    .Some(whole * scale + frac)
+}

@@ -1,0 +1,18 @@
+/// `bloodshot`: records terminal sessions from VHS `.tape` files. The command is `shot`.
+Package {
+    name: "bloodshot"
+    version: "0.1.0"
+    src: "src"
+    entry: "bloodshot.main"
+    deps: [
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "vt", source: .Blood, caps: [.Env] }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["cairo_*", "pango_*", "hb_*", "g_list_model_*", "g_object_unref", "g_strlcpy", "memcpy"]
+        common: Link { libs: ["pangocairo-1.0", "pango-1.0", "gio-2.0", "gobject-2.0", "glib-2.0", "cairo", "harfbuzz"] }
+        macos: Link { ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib"] }
+    }
+}

@@ -1,0 +1,143 @@
+namespace bloodshot
+
+priv fn cell() -> CellMetrics {
+    CellMetrics {
+        cell_w: 14, cell_h: 25, glyph_x: 0, baseline: 20, char_top: 0, strike_y: 14, line_w: 1, font_size: 22,
+    }
+}
+
+priv fn shape_of(text: str) -> Glyph needs { Native } fails { Fault } {
+    shape_glyph(text, cell()) ?? fail Fault { msg: "no shape for $text" }
+}
+
+priv fn coverage(g: Glyph, x: i64, y: i64) -> u8 { g.pixels[(y * g.w + x).to_u64()] }
+
+priv fn pixel(c: Canvas, x: i64, y: i64) -> [u8; 4] {
+    let at = ((y * c.w + x) * 4).to_u64()
+    [c.pixels[at], c.pixels[at + 1], c.pixels[at + 2], c.pixels[at + 3]]
+}
+
+test "a film keeps each screen once" {
+    let t = vt.Terminal.new(3, 10)
+    let film = Film.new()
+    let blank = film.expose(t, 0, true)
+    t.feed_str("hi")
+    let typed = film.expose(t, 0, true)
+    assert film.expose(t, 0, true) == typed
+    assert typed.sheet != blank.sheet
+    // The blink changes the cursor and not the text.
+    let dark = film.expose(t, 0, false)
+    assert dark.sheet == typed.sheet
+    assert film.carets[dark.caret.to_u64()] == NO_CARET
+    t.feed_str("\x1b[2J\x1b[H")
+    assert film.expose(t, 0, true) == blank
+    // All rows of a blank screen are the same row.
+    assert film.sheets[blank.sheet.to_u64()].rows == [0u32, 0u32, 0u32]
+}
+
+test "colors of cells" {
+    let t = vt.Terminal.new(2, 20)
+    let film = Film.new()
+    t.feed_str("\x1b[1;31mA\x1b[0;7mB\x1b[0;2mC\x1b[0;48;2;1;2;3m \x1b[0m ")
+    let shot = film.expose(t, 0, true)
+    let row = film.rows[film.sheets[shot.sheet.to_u64()].rows[0].to_u64()]
+    let fg = t.palette_color(.Foreground)
+    let bg = t.palette_color(.Background)
+    assert row.len() == 4
+    assert row[0].fg == t.palette_color(.Palette(9))
+    assert row[1].fg == bg && row[1].bg == fg
+    assert row[2].fg == mix(fg, bg)
+    assert row[3].bg == vt.Rgb.new(1, 2, 3)
+}
+
+test "a palette change is a new picture" {
+    let t = vt.Terminal.new(2, 10)
+    let film = Film.new()
+    t.feed_str("\x1b[31mred")
+    let before = film.expose(t, 0, true)
+    t.feed_str("\x1b]4;1;rgb:12/34/56\x07")
+    assert film.expose(t, 1, true).sheet != before.sheet
+}
+
+test "box drawing" {
+    provide { Native } {
+        let line = shape_of("─")?
+        assert coverage(line, 0, 12) == 255 && coverage(line, 13, 12) == 255
+        assert coverage(line, 5, 11) == 0 && coverage(line, 5, 13) == 0
+        let cross = shape_of("╬")?
+        assert coverage(cross, 7, 12) == 0
+        assert coverage(cross, 0, 12) == 0
+        let half = shape_of("▄")?
+        assert coverage(half, 3, 12) == 0 && coverage(half, 3, 13) == 255
+        let shade = shape_of("░")?
+        assert coverage(shade, 0, 0) == 255 && coverage(shade, 2, 2) == 255 && coverage(shade, 1, 0) == 0
+        let arrow = shape_of("\u{e0b0}")?
+        assert coverage(arrow, 0, 12) == 255 && coverage(arrow, 13, 0) == 0
+        for plain in ["a", "é", "漢", "ab", "→"] { assert shape_glyph(plain, cell()).is_none() }
+    }
+}
+
+test "every box and block character has a shape" {
+    provide { Native } {
+        for code in 0x2500u32..0x25a0 {
+            let ink: u64 = 0
+            for v in shape_of(char_text(code))?.pixels { ink += v.to_u64() }
+            assert ink > 0
+        }
+    }
+}
+
+test "fonts draw text and emoji" {
+    provide { Native } {
+        let fonts = Fonts.open(Options.new())?
+        let m = fonts.metrics
+        assert m.cell_w > 8 && m.cell_h > m.cell_w && m.baseline < m.cell_h
+        let g = fonts.glyph("g", 0, 1) ?? fail Fault { msg: "no g" }
+        assert !g.color && g.w <= m.cell_w + 2 && g.y + g.h > m.baseline
+        assert fonts.glyph(" ", 0, 1).is_none()
+        fonts.close()
+    }
+}
+
+test "blending" {
+    let c = Canvas.new(4, 2)
+    c.fill(-5, 0, 100, 1, rgb(0x102030))
+    assert pixel(c, 3, 0) == [0x10u8, 0x20u8, 0x30u8, 255u8]
+    assert pixel(c, 0, 1) == [0u8, 0u8, 0u8, 0u8]
+    let g = Glyph { x: 0, y: 0, w: 2, h: 1, color: false, pixels: [255, 128] }
+    c.glyph(g, 3, 0, rgb(0xffffff))
+    assert pixel(c, 3, 0) == [255u8, 255u8, 255u8, 255u8]
+    c.glyph(g, 0, 0, rgb(0xffffff))
+    assert pixel(c, 1, 0)[0] == 136
+}
+
+test "repainting changed rows gives the whole picture" {
+    provide { Native } {
+        let film = Film.new()
+        let t = vt.Terminal.new(5, 12)
+        // Curly underlines and tall letters reach into the rows next to theirs.
+        t.feed_str("\x1b[4:3mÅgjy\x1b[0m\r\nÅgjy|\r\n\x1b[41mred\x1b[0m\r\n")
+        let _ = film.expose(t, 0, true)
+        t.feed_str("\x1b[2;1H\x1b[K\x1b[4;3HÉq")
+        let last = film.expose(t, 0, true).sheet.to_u64()
+        let step = Painter.new(Fonts.open(Options.new())?, default_theme(), 200, 150, Grid { cols: 12, rows: 5 })
+        step.paint(film, 0)
+        step.paint(film, last)
+        let fresh = Painter.new(Fonts.open(Options.new())?, default_theme(), 200, 150, Grid { cols: 12, rows: 5 })
+        fresh.paint(film, last)
+        assert step.text.pixels == fresh.text.pixels
+    }
+}
+
+test "window bar and corners" {
+    let style = Style { window_bar: "Colorful" }
+    let bar = window_bar(style, rgb(0x171717))
+    assert bar.w == 1200 && bar.h == 600
+    assert pixel(bar, 15, 15) == [0xffu8, 0x4fu8, 0x4du8, 255u8]
+    assert pixel(bar, 30, 15) == [0xfeu8, 0xbbu8, 0x00u8, 255u8]
+    style.window_bar = "ColorfulRight"
+    assert pixel(window_bar(style, rgb(0x171717)), 1185, 15) == [0xffu8, 0x4fu8, 0x4du8, 255u8]
+    let mask = corner_mask(40, 30, 8)
+    assert pixel(mask, 0, 0)[0] == 0 && pixel(mask, 39, 29)[0] == 0
+    assert pixel(mask, 20, 0)[0] == 255 && pixel(mask, 8, 8)[0] == 255
+}

@@ -1,0 +1,236 @@
+/// Settings of a recording, and the arithmetic that sizes its terminal. Defaults and sizes follow
+/// `vhs.go`, `style.go` and `video.go` of charmbracelet/vhs, so a tape gets the same grid.
+namespace bloodshot
+
+@derive(Eq, Show)
+pub struct Outputs {
+    pub gif: str = "",
+    pub mp4: str = "",
+    pub webm: str = "",
+    /// A directory for the PNG frames.
+    pub frames: str = "",
+    /// A text file with the screen after every command.
+    pub text: str = "",
+}
+
+/// How the terminal is framed in the picture. Sizes are in pixels.
+@derive(Eq, Show)
+pub struct Style {
+    pub width: i64 = 1200,
+    pub height: i64 = 600,
+    /// With `rows` or `columns` set, the height or width is derived from the font instead.
+    pub rows: i64 = 0,
+    pub columns: i64 = 0,
+    pub padding: i64 = 60,
+    pub margin: i64 = 0,
+    pub margin_fill: str = "#171717",
+    pub window_bar: str = "",
+    pub window_bar_size: i64 = 30,
+    pub border_radius: i64 = 0,
+}
+
+pub struct Options {
+    pub shell: str = "bash",
+    pub font_family: str = DEFAULT_FONTS,
+    pub font_size: i64 = 22,
+    pub letter_spacing: f64 = 1.0,
+    pub line_height: f64 = 1.0,
+    pub typing_speed: u64 = 50_000_000,
+    pub theme: Theme = default_theme(),
+    pub framerate: i64 = 50,
+    pub playback_speed: f64 = 1.0,
+    pub loop_offset: f64 = 0.0,
+    pub wait_timeout: u64 = 15_000_000_000,
+    pub wait_pattern: str = ">$",
+    pub cursor_blink: bool = true,
+    pub style: Style = Style {},
+    pub outputs: Outputs = Outputs {},
+    explicit_width: bool = false,
+    explicit_height: bool = false,
+}
+
+pub const DEFAULT_FONTS: str = "JetBrains Mono,DejaVu Sans Mono,Menlo,Bitstream Vera Sans Mono,Inconsolata,Roboto Mono,Hack,Consolas,ui-monospace,monospace"
+
+/// Any failure worth telling the user, in words.
+@derive(Eq, Show)
+pub struct Fault { pub msg: str }
+
+priv fn int_arg(name: str, text: str) -> i64 fails { Fault } {
+    try { std.num.parse_i64(text)? } catch { _ => fail Fault { msg: "failed to parse $name: invalid number \"$text\"" } }
+}
+
+priv fn float_arg(name: str, text: str) -> f64 fails { Fault } {
+    let v = try { std.num.parse_f64(text)? } catch {
+        _ => fail Fault { msg: "failed to parse $name: invalid number \"$text\"" },
+    }
+    if !v.is_finite() { fail Fault { msg: "failed to parse $name: invalid number \"$text\"" } }
+    v
+}
+
+priv fn time_arg(name: str, text: str) -> u64 fails { Fault } {
+    parse_duration(text) ?? fail Fault { msg: "failed to parse $name: invalid duration \"$text\"" }
+}
+
+priv fn at_least(name: str, v: i64, least: i64) -> i64 fails { Fault } {
+    // Bounded above too: these become image sizes.
+    if v < least { fail Fault { msg: "$name must be at least $least" } }
+    if v > 32_000 { fail Fault { msg: "$name must be at most 32000" } }
+    v
+}
+
+pub fn Options.new() -> Options { Options {} }
+
+/// Applies a `Set` command.
+pub fn Options.set(mut o: Options, name: str, arg: str) fails { Fault } {
+    match keyword(name) {
+        .Shell => {
+            if shell_named(arg).is_none() { fail Fault { msg: "invalid shell $arg" } }
+            o.shell = arg.clone()
+        },
+        .FontFamily => { o.font_family = arg.clone() },
+        .FontSize => { o.font_size = at_least("FontSize", int_arg("font size", arg)?, 1)? },
+        .Framerate => { o.framerate = at_least("Framerate", int_arg("framerate", arg)?, 1)? },
+        .PlaybackSpeed => {
+            o.playback_speed = float_arg("playback speed", arg)?
+            if o.playback_speed <= 0.0 { fail Fault { msg: "PlaybackSpeed must be positive" } }
+        },
+        .Height => {
+            o.style.height = at_least("Height", int_arg("height", arg)?, 1)?
+            if o.style.rows > 0 { fail Fault { msg: "cannot set both Height and Rows" } }
+            o.explicit_height = true
+        },
+        .Width => {
+            o.style.width = at_least("Width", int_arg("width", arg)?, 1)?
+            if o.style.columns > 0 { fail Fault { msg: "cannot set both Width and Columns" } }
+            o.explicit_width = true
+        },
+        .Rows => {
+            o.style.rows = at_least("Rows", int_arg("rows", arg)?, 1)?
+            if o.explicit_height { fail Fault { msg: "cannot set both Height and Rows" } }
+        },
+        .Columns => {
+            o.style.columns = at_least("Columns", int_arg("columns", arg)?, 1)?
+            if o.explicit_width { fail Fault { msg: "cannot set both Width and Columns" } }
+        },
+        .LetterSpacing => { o.letter_spacing = float_arg("letter spacing", arg)? },
+        .LineHeight => { o.line_height = float_arg("line height", arg)? },
+        .TypingSpeed => { o.typing_speed = time_arg("typing speed", arg)? },
+        .Theme => {
+            o.theme = try { find_theme(arg)? } catch { ThemeError { msg } => fail Fault { msg } }
+        },
+        .Padding => { o.style.padding = at_least("Padding", int_arg("padding", arg)?, 0)? },
+        .LoopOffset => {
+            let percent = arg.replace("%", "")
+            o.loop_offset = float_arg("loop offset", percent)?
+        },
+        .MarginFill => { o.style.margin_fill = arg.clone() },
+        .Margin => { o.style.margin = at_least("Margin", int_arg("margin", arg)?, 0)? },
+        .WindowBar => { o.style.window_bar = arg.clone() },
+        .WindowBarSize => {
+            o.style.window_bar_size = at_least("WindowBarSize", int_arg("window bar size", arg)?, 0)?
+        },
+        .BorderRadius => {
+            o.style.border_radius = at_least("BorderRadius", int_arg("border radius", arg)?, 0)?
+        },
+        .WaitTimeout => { o.wait_timeout = time_arg("wait timeout", arg)? },
+        .WaitPattern => { o.wait_pattern = arg.clone() },
+        .CursorBlink => { o.cursor_blink = arg == "true" },
+        _ => fail Fault { msg: "unknown setting $name" },
+    }
+}
+
+/// Applies an `Output` command, by its extension. Anything unknown is a GIF.
+pub fn Outputs.set(mut o: Outputs, extension: str, path: str) {
+    match extension {
+        ".mp4" => { o.mp4 = path.clone() },
+        ".webm" => { o.webm = path.clone() },
+        ".png" => { o.frames = path.clone() },
+        ".test" | ".ascii" | ".txt" => { o.text = path.clone() },
+        _ => { o.gif = path.clone() },
+    }
+}
+
+/// The margin drawn, which needs something to fill it with.
+pub fn Style.outer(s: Style) -> i64 { if s.margin_fill == "" { 0 } else { s.margin } }
+
+pub fn Style.bar(s: Style) -> i64 { if s.window_bar == "" { 0 } else { s.window_bar_size } }
+
+/// Size of the terminal with its padding, inside the margin and under the bar.
+pub fn Style.term_size(s: Style) -> (i64, i64) {
+    (s.width - 2 * s.outer(), s.height - 2 * s.outer() - s.bar())
+}
+
+/// Size of the frames: the terminal without its padding.
+pub fn Style.frame_size(s: Style) -> (i64, i64) {
+    let (w, h) = s.term_size()
+    (w - 2 * s.padding, h - 2 * s.padding)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Grid { pub cols: i64, pub rows: i64 }
+
+/// The grid that fits in `w` by `h` pixels. VHS keeps the pixels ttyd's padding (10) and
+/// xterm.js' scrollbar (15) once took, and so must this.
+pub fn fit_grid(w: i64, h: i64, cell_w: i64, cell_h: i64) -> Grid {
+    Grid {
+        cols: std.num.max(2, (w - 25) / cell_w),
+        rows: std.num.max(1, (h - 10) / cell_h),
+    }
+}
+
+priv fn even(n: i64) -> i64 { n + n % 2 }
+
+priv fn round(v: f64) -> i64 { v.round().to_i64() }
+
+/// Derives the width and height that give the `rows` and `columns` asked for. It takes the same
+/// steps as VHS, an estimate and then corrections, to land on the same pixels.
+priv fn Style.resolve_grid(mut s: Style, cell_w: i64, cell_h: i64) fails { Fault } {
+    let (probe_w, probe_h) = s.frame_size()
+    if probe_w <= 0 || probe_h <= 0 { return }
+    let grid = fit_grid(probe_w, probe_h, cell_w, cell_h)
+    let tries: u64 = 1
+    while grid.cols < s.columns || grid.rows < s.rows {
+        if tries == 6 {
+            fail Fault { msg: "could not fit ${s.columns} columns x ${s.rows} rows" }
+        }
+        tries += 1
+        probe_w = probe_w * 2
+        probe_h = probe_h * 2
+        grid = fit_grid(probe_w, probe_h, cell_w, cell_h)
+    }
+    let est_w = probe_w.to_f64() / grid.cols.to_f64()
+    let est_h = probe_h.to_f64() / grid.rows.to_f64()
+    let w = if s.columns > 0 { round(est_w * s.columns.to_f64()) } else { probe_w }
+    let h = if s.rows > 0 { round(est_h * s.rows.to_f64()) } else { probe_h }
+    let settled = false
+    for _ in 0u64..5 {
+        let got = fit_grid(w, h, cell_w, cell_h)
+        settled = true
+        if s.columns > 0 && got.cols != s.columns {
+            w += round((s.columns - got.cols).to_f64() * est_w)
+            settled = false
+        }
+        if s.rows > 0 && got.rows != s.rows {
+            h += round((s.rows - got.rows).to_f64() * est_h)
+            settled = false
+        }
+        if settled { break }
+    }
+    if !settled { fail Fault { msg: "could not size the terminal to ${s.columns} columns x ${s.rows} rows" } }
+    // Video encoders need even sizes.
+    if s.columns > 0 { s.width = even(w + 2 * s.padding + 2 * s.outer()) }
+    if s.rows > 0 { s.height = even(h + 2 * s.padding + 2 * s.outer() + s.bar()) }
+}
+
+/// Settles the size of the picture and returns the terminal's grid.
+pub fn Style.layout(mut s: Style, cell_w: i64, cell_h: i64) -> Grid fails { Fault } {
+    let least_w = 2 * s.padding + 2 * s.margin
+    let least_h = least_w + s.bar()
+    if s.width < least_w || s.height < least_h {
+        fail Fault { msg: "Dimensions must be at least $least_w x $least_h" }
+    }
+    if s.rows > 0 || s.columns > 0 { s.resolve_grid(cell_w, cell_h)? }
+    let (w, h) = s.frame_size()
+    if w <= 0 || h <= 0 { fail Fault { msg: "could not fit the terminal in $w x $h pixels" } }
+    fit_grid(w, h, cell_w, cell_h)
+}

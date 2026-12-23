@@ -1,0 +1,57 @@
+/// The few functions of Cairo, Pango and HarfBuzz that text is drawn with. Objects are held as raw
+/// addresses, which stay inside `fonts.blood`. Strings end in a NUL.
+namespace bloodshot
+
+pub extern service Native {
+    fn image_surface(format: i32, w: i32, h: i32) -> u64 = "cairo_image_surface_create";
+    fn surface_data(s: u64) -> u64 = "cairo_image_surface_get_data";
+    fn surface_stride(s: u64) -> i32 = "cairo_image_surface_get_stride";
+    fn surface_flush(s: u64) = "cairo_surface_flush";
+    fn surface_destroy(s: u64) = "cairo_surface_destroy";
+    fn surface_status(s: u64) -> i32 = "cairo_surface_status";
+    fn cairo_create(s: u64) -> u64 = "cairo_create";
+    fn cairo_destroy(c: u64) = "cairo_destroy";
+    fn move_to(c: u64, x: f64, y: f64) = "cairo_move_to";
+    fn line_to(c: u64, x: f64, y: f64) = "cairo_line_to";
+    fn close_path(c: u64) = "cairo_close_path";
+    fn fill(c: u64) = "cairo_fill";
+    fn set_antialias(c: u64, mode: i32) = "cairo_set_antialias";
+    fn set_tolerance(c: u64, t: f64) = "cairo_set_tolerance";
+
+    fn default_font_map() -> u64 = "pango_cairo_font_map_get_default";
+    fn create_context(map: u64) -> u64 = "pango_font_map_create_context";
+    fn load_font(map: u64, context: u64, desc: u64) -> u64 = "pango_font_map_load_font";
+    fn model_len(model: u64) -> u32 = "g_list_model_get_n_items";
+    fn model_item(model: u64, i: u32) -> u64 = "g_list_model_get_item";
+    fn family_name(family: u64) -> u64 = "pango_font_family_get_name";
+    fn object_unref(o: u64) = "g_object_unref";
+
+    fn desc_new() -> u64 = "pango_font_description_new";
+    fn desc_free(d: u64) = "pango_font_description_free";
+    fn desc_set_family(d: u64, @ptr family: [u8]) = "pango_font_description_set_family";
+    fn desc_set_size(d: u64, size: f64) = "pango_font_description_set_absolute_size";
+    fn desc_set_weight(d: u64, weight: i32) = "pango_font_description_set_weight";
+    fn desc_set_style(d: u64, style: i32) = "pango_font_description_set_style";
+    fn desc_weight(d: u64) -> i32 = "pango_font_description_get_weight";
+    fn font_describe(font: u64) -> u64 = "pango_font_describe";
+    fn font_hb(font: u64) -> u64 = "pango_font_get_hb_font";
+
+    fn layout_new(context: u64) -> u64 = "pango_layout_new";
+    fn layout_set_font(layout: u64, desc: u64) = "pango_layout_set_font_description";
+    fn layout_set_text(layout: u64, @ptr text: [u8], len: i32) = "pango_layout_set_text";
+    fn layout_line(layout: u64, line: i32) -> u64 = "pango_layout_get_line_readonly";
+    fn line_path(c: u64, line: u64) = "pango_cairo_layout_line_path";
+    fn show_line(c: u64, line: u64) = "pango_cairo_show_layout_line";
+
+    fn hb_font_face(font: u64) -> u64 = "hb_font_get_face";
+    fn hb_font_create(face: u64) -> u64 = "hb_font_create";
+    fn hb_font_destroy(font: u64) = "hb_font_destroy";
+    fn hb_upem(face: u64) -> u32 = "hb_face_get_upem";
+    fn hb_glyph(font: u64, char: u32, mut glyph: u32) -> i32 = "hb_font_get_nominal_glyph";
+    fn hb_advance(font: u64, glyph: u32) -> i32 = "hb_font_get_glyph_h_advance";
+    fn hb_extents(font: u64, @ptr mut extents: [i32]) -> i32 = "hb_font_get_h_extents";
+    fn hb_metric(font: u64, tag: u32, mut position: i32) -> i32 = "hb_ot_metrics_get_position";
+
+    fn copy_string(@ptr mut to: [u8], from: u64, size: u64) -> u64 = "g_strlcpy";
+    fn copy_bytes(@ptr mut to: [u8], from: u64, size: u64) -> u64 = "memcpy";
+}

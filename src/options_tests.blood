@@ -1,0 +1,94 @@
+namespace bloodshot
+
+priv fn with_settings(settings: [(str, str)]) -> Options fails { Fault } {
+    let o = Options.new()
+    for s in settings { o.set(s.0, s.1)? }
+    o
+}
+
+priv fn refusal(settings: [(str, str)]) -> str {
+    try { let _ = with_settings(settings)?; "" } catch { Fault { msg } => msg }
+}
+
+test "settings" {
+    let o = with_settings([("FontSize", "30"), ("LoopOffset", "20.5%"), ("TypingSpeed", "75ms"), ("CursorBlink", "false")])?
+    assert o.font_size == 30
+    assert o.loop_offset == 20.5
+    assert o.typing_speed == 75_000_000
+    assert !o.cursor_blink
+    assert refusal([("Shell", "tcsh")]) == "invalid shell tcsh"
+    assert refusal([("Width", "abc")]) == "failed to parse width: invalid number \"abc\""
+    assert refusal([("Framerate", "0")]) == "Framerate must be at least 1"
+    assert refusal([("PlaybackSpeed", "0")]) == "PlaybackSpeed must be positive"
+    assert refusal([("Rows", "10"), ("Height", "500")]) == "cannot set both Height and Rows"
+    assert refusal([("Width", "500"), ("Columns", "80")]) == "cannot set both Width and Columns"
+}
+
+test "the default grid" {
+    let s = Style {}
+    assert s.frame_size() == (1080i64, 480i64)
+    assert s.layout(14, 25)? == Grid { cols: 75, rows: 18 }
+}
+
+test "rows and columns decide the size" {
+    let o = with_settings([("Rows", "13"), ("Columns", "61"), ("Margin", "15"), ("WindowBar", "Rings")])?
+    // What VHS made of the same tape.
+    let s = o.style
+    let grid = s.layout(11, 20)?
+    assert grid == Grid { cols: 61, rows: 13 }
+    assert s.width == 850
+    assert s.height == 454
+}
+
+test "margins only count when filled" {
+    let o = with_settings([("Margin", "20"), ("MarginFill", "")])?
+    assert o.style.outer() == 0
+    let filled = with_settings([("Margin", "20"), ("WindowBar", "Colorful")])?
+    assert filled.style.term_size() == (1160i64, 530i64)
+}
+
+test "outputs by extension" {
+    let o = Outputs {}
+    for (ext, path) in [(".gif", "a.gif"), (".mp4", "a.mp4"), (".webm", "a.webm"), (".png", "f/"), (".ascii", "a.ascii")] {
+        o.set(ext, path)
+    }
+    assert o == (Outputs { gif: "a.gif", mp4: "a.mp4", webm: "a.webm", frames: "f/", text: "a.ascii" })
+}
+
+test "themes" {
+    assert theme_names().len() == 348
+    let dracula = find_theme("Dracula")?
+    assert hex_of(dracula.background) == "#1e1f29"
+    let custom = find_theme("{ \"background\": \"#123\", \"red\": \"#ff0000\" }")?
+    assert hex_of(custom.background) == "#112233"
+    assert hex_of(custom.ansi[1]) == "#ff0000"
+    assert hex_of(custom.cursor) == "#ffffff"
+    let near = try { let _ = find_theme("Draculla")?; "" } catch { ThemeError { msg } => msg }
+    assert near.contains("did you mean")
+}
+
+test "loop offset turns the timeline" {
+    let film = [Shot { sheet: i, caret: 0 } for i in 0u32..10]
+    assert rotated(film, 0.0) == film
+    assert rotated(film, 25.0)[0].sheet == 3
+    assert rotated(film, 25.0)[9].sheet == 2
+    assert rotated(film, 100.0) == film
+    assert rotated(film, 150.0)[0].sheet == 5
+    assert rotated([], 50.0).is_empty()
+}
+
+test "ffmpeg arguments" {
+    let reel = Reel { text: "t", cursor: "c", bar: "b", mask: "m", palette: "p" }
+    let o = with_settings([("WindowBar", "Colorful"), ("BorderRadius", "8"), ("Margin", "10"), ("PlaybackSpeed", "2")])?
+    let gif = std.text.join(ffmpeg_args(o, reel, .Gif, "out.gif"), " ")
+    // Inputs count from 0: text, cursor, margin, bar, mask, palette.
+    assert gif.contains("[3]loop=-1[loopbar]")
+    assert gif.contains("[4]loop=-1[loopmask]")
+    assert gif.contains("[2]scale=1200:600[bg]")
+    assert gif.contains("[withbg][5]paletteuse")
+    assert gif.contains("setpts=PTS/2")
+    assert gif.ends_with("-map [out] out.gif")
+    let still = std.text.join(ffmpeg_args(o, reel, .Still, "a.png"), " ")
+    assert !still.contains("fps=")
+    assert still.contains("-frames:v 1")
+}

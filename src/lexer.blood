@@ -1,0 +1,201 @@
+/// Tokens of the VHS tape language. Behaviour follows `lexer/lexer.go` and `token/token.go` of
+/// charmbracelet/vhs (MIT, see LICENSE).
+namespace bloodshot
+
+/// A token's type. Keyword tokens double as command and setting names.
+@derive(Copy, Eq, Hash, Show)
+pub enum Tok {
+    Eof, Illegal,
+    At, Equal, Plus, Percent, Minus, LeftBracket, RightBracket, Caret, Backslash,
+    Comment, Number, Text, Json, Regex, Boolean,
+    Em, Px, Milliseconds, Seconds, Minutes,
+    // Commands.
+    Set, Sleep, Type, Enter, Space, Backspace, Delete, Insert, Ctrl, Alt, Shift,
+    Down, Left, Right, Up, PageUp, PageDown, ScrollUp, ScrollDown, Tab, Escape, End,
+    Hide, Require, Show, Output, Wait, Source, Screenshot, Copy, Paste, Env,
+    // Settings.
+    Shell, FontFamily, FontSize, Framerate, PlaybackSpeed, Height, Width, Rows, Columns,
+    LetterSpacing, LineHeight, TypingSpeed, Padding, Theme, LoopOffset, MarginFill, Margin,
+    WindowBar, WindowBarSize, BorderRadius, WaitTimeout, WaitPattern, CursorBlink,
+}
+
+@derive(Eq, Show)
+pub struct Token {
+    pub kind: Tok,
+    pub literal: str,
+    pub line: u64,
+    pub column: u64,
+}
+
+/// The keyword `word` names, or `Tok.Text`: the language has no identifiers, only bare words.
+pub fn keyword(word: str) -> Tok {
+    match word {
+        "em" => .Em, "px" => .Px, "ms" => .Milliseconds, "s" => .Seconds, "m" => .Minutes,
+        "Set" => .Set, "Sleep" => .Sleep, "Type" => .Type, "Enter" => .Enter, "Space" => .Space,
+        "Backspace" => .Backspace, "Delete" => .Delete, "Insert" => .Insert, "Ctrl" => .Ctrl,
+        "Alt" => .Alt, "Shift" => .Shift, "Down" => .Down, "Left" => .Left, "Right" => .Right,
+        "Up" => .Up, "PageUp" => .PageUp, "PageDown" => .PageDown, "ScrollUp" => .ScrollUp,
+        "ScrollDown" => .ScrollDown, "Tab" => .Tab, "Escape" => .Escape, "End" => .End,
+        "Hide" => .Hide, "Require" => .Require, "Show" => .Show, "Output" => .Output,
+        "Wait" => .Wait, "Source" => .Source, "Screenshot" => .Screenshot, "Copy" => .Copy,
+        "Paste" => .Paste, "Env" => .Env, "Shell" => .Shell, "FontFamily" => .FontFamily,
+        "FontSize" => .FontSize, "Framerate" => .Framerate, "PlaybackSpeed" => .PlaybackSpeed,
+        "Height" => .Height, "Width" => .Width, "Rows" => .Rows, "Columns" => .Columns,
+        "LetterSpacing" => .LetterSpacing, "LineHeight" => .LineHeight,
+        "TypingSpeed" => .TypingSpeed, "Padding" => .Padding, "Theme" => .Theme,
+        "LoopOffset" => .LoopOffset, "MarginFill" => .MarginFill, "Margin" => .Margin,
+        "WindowBar" => .WindowBar, "WindowBarSize" => .WindowBarSize,
+        "BorderRadius" => .BorderRadius, "WaitTimeout" => .WaitTimeout,
+        "WaitPattern" => .WaitPattern, "CursorBlink" => .CursorBlink,
+        "true" | "false" => .Boolean,
+        _ => .Text,
+    }
+}
+
+pub fn Tok.is_setting(t: Tok) -> bool {
+    match t {
+        .Shell | .FontFamily | .FontSize | .Framerate | .PlaybackSpeed | .Height | .Width | .Rows
+        | .Columns | .LetterSpacing | .LineHeight | .TypingSpeed | .Padding | .Theme | .LoopOffset
+        | .MarginFill | .Margin | .WindowBar | .WindowBarSize | .BorderRadius | .WaitTimeout
+        | .WaitPattern | .CursorBlink => true,
+        _ => false,
+    }
+}
+
+pub struct Lexer {
+    priv src: str,
+    priv pos: u64,
+    priv line: u64,
+    priv column: u64,
+}
+
+pub fn Lexer.new(src: str) -> Lexer {
+    Lexer { src: src.clone(), pos: 0, line: 1, column: 1 }
+}
+
+priv fn Lexer.ch(l: Lexer) -> u8 { if l.pos < l.src.len() { l.src.byte(l.pos) } else { 0 } }
+
+priv fn Lexer.peek_ch(l: Lexer) -> u8 {
+    if l.pos + 1 < l.src.len() { l.src.byte(l.pos + 1) } else { 0 }
+}
+
+priv fn Lexer.at_end(l: Lexer) -> bool { l.pos >= l.src.len() || l.ch() == 0 }
+
+priv fn Lexer.advance(mut l: Lexer) {
+    l.pos += 1
+    l.column += 1
+}
+
+/// The source from `from` up to the cursor. A cut inside a character reads as `U+FFFD`.
+priv fn Lexer.text_from(l: Lexer, from: u64) -> str {
+    let end = std.num.min(l.pos, l.src.len())
+    let bytes: [u8] = l.src
+    std.text.from_utf8_lossy(bytes[std.num.min(from, end)..end])
+}
+
+priv fn is_newline(c: u8) -> bool { c == '\n' || c == '\r' }
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || is_newline(c) }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn is_word(c: u8) -> bool {
+    is_letter(c) || is_digit(c) || c == '.' || c == '-' || c == '_' || c == '/' || c == '%'
+}
+
+priv fn Lexer.skip_blanks(mut l: Lexer) {
+    while !l.at_end() && is_blank(l.ch()) {
+        if l.ch() == '\n' {
+            l.line += 1
+            l.column = 0
+        }
+        l.advance()
+    }
+}
+
+/// Reads up to `end`, the end of the line, or the end of the tape, then steps over it.
+priv fn Lexer.quoted(mut l: Lexer, end: u8) -> str {
+    l.advance()
+    let from = l.pos
+    while !l.at_end() && l.ch() != end && !is_newline(l.ch()) { l.advance() }
+    let text = l.text_from(from)
+    // A newline is left for `skip_blanks`, which counts lines.
+    if !l.at_end() && l.ch() == end { l.advance() }
+    text
+}
+
+/// Reads a `/regex/`, in which an odd number of backslashes escapes the delimiter.
+priv fn Lexer.regex(mut l: Lexer) -> str {
+    l.advance()
+    let from = l.pos
+    let escaped = false
+    while !l.at_end() && !is_newline(l.ch()) {
+        if l.ch() == '/' && !escaped { break }
+        escaped = l.ch() == '\\' && !escaped
+        l.advance()
+    }
+    let text = l.text_from(from)
+    if !l.at_end() && l.ch() == '/' { l.advance() }
+    text
+}
+
+/// Reads a JSON object, which has no nested objects and may span lines.
+priv fn Lexer.json(mut l: Lexer) -> str {
+    l.advance()
+    let from = l.pos
+    let lines: u64 = 0
+    while !l.at_end() && l.ch() != '}' {
+        if l.ch() == '\n' { lines += 1 }
+        l.advance()
+    }
+    let body = l.text_from(from)
+    if !l.at_end() { l.advance() }
+    l.line += lines
+    "{${body}}"
+}
+
+/// The next token; `Tok.Eof` from the end of the tape on.
+pub fn Lexer.next(mut l: Lexer) -> Token {
+    l.skip_blanks()
+    let line = l.line
+    let column = l.column
+    if l.at_end() { return Token { kind: .Eof, literal: "", line, column } }
+    let c = l.ch()
+    let from = l.pos
+    let single: Option<Tok> = match c {
+        '@' => .Some(.At),
+        '=' => .Some(.Equal),
+        ']' => .Some(.RightBracket),
+        '[' => .Some(.LeftBracket),
+        '-' => .Some(.Minus),
+        '%' => .Some(.Percent),
+        '^' => .Some(.Caret),
+        '\\' => .Some(.Backslash),
+        '+' => .Some(.Plus),
+        _ => .None,
+    }
+    if single is .Some(kind) {
+        l.advance()
+        return Token { kind, literal: l.text_from(from), line, column }
+    }
+    if c == '#' {
+        l.advance()
+        while !l.at_end() && !is_newline(l.ch()) { l.advance() }
+        return Token { kind: .Comment, literal: l.text_from(from + 1), line, column }
+    }
+    if c == '{' { return Token { kind: .Json, literal: l.json(), line, column } }
+    if c == '`' || c == '"' || c == 0x27u8 {
+        return Token { kind: .Text, literal: l.quoted(c), line, column }
+    }
+    if c == '/' { return Token { kind: .Regex, literal: l.regex(), line, column } }
+    if is_digit(c) || (c == '.' && is_digit(l.peek_ch())) {
+        while !l.at_end() && (is_digit(l.ch()) || l.ch() == '.') { l.advance() }
+        return Token { kind: .Number, literal: l.text_from(from), line, column }
+    }
+    if is_letter(c) || c == '.' {
+        while !l.at_end() && is_word(l.ch()) { l.advance() }
+        let word = l.text_from(from)
+        return Token { kind: keyword(word), literal: word, line, column }
+    }
+    l.advance()
+    Token { kind: .Illegal, literal: l.text_from(from), line, column }
+}

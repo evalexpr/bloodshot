@@ -1,0 +1,70 @@
+/// The window bar and the mask that rounds the corners. The arithmetic is that of `draw.go` of
+/// charmbracelet/vhs, down to how it rounds.
+namespace bloodshot
+
+/// How much of a pixel a circle covers, out of 255. Its outermost pixels are always blended.
+priv fn circle_coverage(x: i64, y: i64, cx: i64, cy: i64, radius: i64) -> u32 {
+    let dx = (x - cx).to_f64() + 0.5
+    let dy = (y - cy).to_f64() + 0.5
+    let distance = (dx * dx + dy * dy).sqrt() - (radius.to_f64() - 1.0)
+    if distance < 0.0 { 255 } else if distance <= 1.0 { ((1.0 - distance) * 255.0).to_u32() } else { 0 }
+}
+
+priv fn Canvas.disc(mut c: Canvas, cx: i64, cy: i64, radius: i64, color: vt.Rgb) {
+    let g = Glyph { x: cx - radius, y: cy - radius, w: 2 * radius, h: 2 * radius, color: false, pixels: [] }
+    for y in 0..g.h {
+        for x in 0..g.w { g.pixels.push(circle_coverage(g.x + x, g.y + y, cx, cy, radius).to_u8()) }
+    }
+    c.glyph(g, 0, 0, color)
+}
+
+/// Draws the window bar, over a background that the terminal then covers.
+pub fn window_bar(s: Style, bg: vt.Rgb) -> Canvas {
+    let (w, h) = s.term_size()
+    let size = s.window_bar_size
+    let c = Canvas.new(w, h + size)
+    c.fill(0, 0, w, h + size, bg)
+    let right = s.window_bar.ends_with("Right")
+    if s.window_bar.starts_with("Rings") {
+        let outer = size / 5
+        let inner = 4 * outer / 5
+        let gap = (size - 2 * outer) / 2
+        for i in 0i64..3 {
+            let along = gap + outer + i * (2 * outer + size / 6)
+            let x = if right { w - along } else { along }
+            c.disc(x, outer + gap, outer, rgb(0x333333))
+            c.disc(x, outer + gap, inner, bg)
+        }
+        return c
+    }
+    let radius = size / 6
+    let gap = (size - 2 * radius) / 2
+    let colors: [u32; 3] = [0xff4f4d, 0xfebb00, 0x00cc1d]
+    for i in 0i64..3 {
+        let along = gap + radius + i * (2 * radius + size / 6)
+        c.disc(if right { w - along } else { along }, radius + gap, radius, rgb(colors[i.to_u64()]))
+    }
+    c
+}
+
+/// White where the terminal and its bar show, black at the corners `radius` cuts off.
+pub fn corner_mask(w: i64, h: i64, radius: i64) -> Canvas {
+    let c = Canvas.new(w, h)
+    for y in 0..h {
+        for x in 0..w {
+            let left = x < radius
+            let right = x >= w - radius
+            let top = y < radius
+            let bottom = y >= h - radius
+            let v: u32 = 255
+            if (left || right) && (top || bottom) {
+                v = circle_coverage(x, y, if left { radius } else { w - radius },
+                    if top { radius } else { h - radius }, radius + 1)
+            }
+            let at = ((y * w + x) * 4).to_u64()
+            for i in 0u64..3 { c.pixels[at + i] = v.to_u8() }
+            c.pixels[at + 3] = 255
+        }
+    }
+    c
+}

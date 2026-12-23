@@ -1,0 +1,359 @@
+/// Plays a tape: runs its commands in a shell, then makes its videos. The order of things follows
+/// `evaluator.go` and `command.go` of charmbracelet/vhs.
+namespace bloodshot
+
+pub bundle Studio = {
+    pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env,
+    std.sys.Stdio, std.tasks.Tasks, Native,
+}
+
+priv const RULE: str = "────────────────────────────────────────────────────────────────────────────────"
+
+/// How the run reports to the user.
+@derive(Copy)
+pub struct Log {
+    pub quiet: bool,
+    pub color: bool,
+}
+
+pub fn Log.paint(l: Log, code: str, text: str) -> str {
+    if l.color && text != "" { "\x1b[${code}m$text\x1b[0m" } else { text.clone() }
+}
+
+pub fn Log.line(l: Log, text: str) needs { std.sys.Stdio } {
+    if !l.quiet { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
+}
+
+/// The word a command goes by in tapes.
+pub fn Tok.word(t: Tok) -> str { "$t".replace("Tok.", "") }
+
+/// Prints a command as it runs. Those the video doesn't show are faint.
+priv fn Log.command(l: Log, c: Command, hidden: bool) needs { std.sys.Stdio } {
+    let options = if c.options == "" { "" } else { " ${c.options}" }
+    let args = if c.args == "" { "" } else { " ${c.args}" }
+    if hidden {
+        l.line(l.paint("2", "${c.kind.word()}$options$args"))
+        return
+    }
+    let code = match c.kind {
+        .Set | .Type | .Env | .Output | .Screenshot | .Wait | .Copy => "92",
+        .Ctrl | .Alt | .Shift => "94",
+        _ => "93",
+    }
+    l.line("${l.paint("94", c.kind.word())}$options${l.paint(code, args)}")
+}
+
+/// Where frames and intermediate files are kept, made unique for the run.
+priv fn make_scratch() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fault } {
+    let base = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let dir = std.path.join(base, "bloodshot-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    try { std.sys.Fs.create_dir_mode(dir, 0o700)? } catch {
+        _ => fail Fault { msg: "could not create a temporary directory in $base" },
+    }
+    dir
+}
+
+/// Writes a file without waiting for the disk, unlike `Fs.write`: there can be thousands of frames.
+priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Fault } {
+    try {
+        let fd = std.sys.Fs.open(path, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch { _ => fail Fault { msg: "could not write $path" } }
+}
+
+/// Makes the directory an output goes to.
+priv fn ensure_parent(path: str) needs { std.sys.Fs } fails { Fault } {
+    let dir = std.path.parent(path) ?? ""
+    if dir == "" { return }
+    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => fail Fault { msg: "could not create the directory $dir" } }
+}
+
+priv fn pad5(n: u64) -> str {
+    let digits = "$n"
+    while digits.len() < 5 { digits = "0$digits" }
+    digits
+}
+
+/// Puts the same file under another name, without a copy where the file system can.
+priv fn duplicate(from: str, to: str) needs { std.sys.Fs } fails { Fault } {
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))? } catch {
+        _ => try { let _ = std.sys.Fs.copy_file(from, to)? } catch { _ => fail Fault { msg: "could not write $to" } },
+    }
+}
+
+/// What came out of the terminal.
+priv struct Take {
+    film: Film,
+    stills: Vec<(str, Shot)>,
+    transcript: str,
+}
+
+/// Applies `Shell` and `Env`, which count wherever they are in the tape, and the settings,
+/// outputs and requirements at its top. Returns where the rest starts.
+priv fn prepare(tape: Vec<Command>, mut o: Options, mut env: Vec<(str, str)>, log: Log) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    for c in tape {
+        if c.kind == .Set && c.options == "Shell" { o.set(c.options, c.args)? }
+        if c.kind == .Env { env.push((c.options.clone(), c.args.clone())) }
+    }
+    let i: u64 = 0
+    while i < tape.len() {
+        let c = tape[i]
+        match c.kind {
+            .Set => o.set(c.options, c.args)?,
+            .Output => o.outputs.set(c.options, c.args),
+            .Require => {
+                if std.sys.which(c.args, .AllowScripts).is_none() {
+                    fail Fault { msg: "the tape requires ${c.args}, which is not in PATH" }
+                }
+            },
+            _ => break,
+        }
+        log.command(c, false)
+        i += 1
+    }
+    i
+}
+
+priv fn speed_of(c: Command, o: Options) -> u64 {
+    if c.options == "" { o.typing_speed } else { parse_duration(c.options) ?? o.typing_speed }
+}
+
+priv fn Session.perform(mut s: Session, c: Command, o: Options, mut stills: Vec<(str, Shot)>) needs { Machine, std.sys.Process } fails { Fault } {
+    match c.kind {
+        .Type => {
+            for ch in c.args.chars() {
+                s.type_char(ch)
+                s.wait(speed_of(c, o))?
+            }
+        },
+        .Sleep => s.wait(parse_duration(c.args) ?? fail Fault { msg: "invalid duration ${c.args}" })?,
+        .Hide => { s.recording = false },
+        .Show => { s.recording = true },
+        .Ctrl => {
+            if ctrl_key(c.args) is .Some(key) {
+                s.press(key)
+                // Ctrl+C drops what the shell has not read yet, so let it land first.
+                s.wait(o.typing_speed)?
+            }
+        },
+        .Alt => { for key in modified_keys(c.args, vt.KeyMods { alt: true }) { s.press(key) } },
+        .Shift => { for key in modified_keys(c.args, vt.KeyMods { shift: true }) { s.press(key) } },
+        .ScrollUp | .ScrollDown => {
+            for _ in 0..std.num.parse_u64(c.args) ?? 1 {
+                s.scroll(if c.kind == .ScrollUp { 1 } else { -1 })
+                s.wait(speed_of(c, o))?
+            }
+        },
+        .Wait => {
+            let space = c.args.find(" ") ?? c.args.len()
+            let pattern = if space < c.args.len() { c.args[space + 1..].clone() } else { o.wait_pattern.clone() }
+            let timeout = if c.options == "" { o.wait_timeout } else { parse_duration(c.options) ?? o.wait_timeout }
+            s.wait_for(pattern, c.args.starts_with("Screen"), timeout)?
+        },
+        .Screenshot => stills.push((c.args.clone(), s.snap()?)),
+        .Copy => clipboard_write(c.args)?,
+        .Paste => { for ch in clipboard_read()?.chars() { s.type_char(ch) } },
+        _ => {
+            let key = command_key(c.kind) ?? return
+            for _ in 0..std.num.parse_u64(c.args) ?? 1 {
+                s.press(plain_key(key))
+                s.wait(speed_of(c, o))?
+            }
+        },
+    }
+}
+
+/// Runs the commands from `first` on.
+priv fn Session.play(mut s: Session, tape: Vec<Command>, first: u64, mut o: Options, mut stills: Vec<(str, Shot)>, mut transcript: std.bytes.Bytes, log: Log) needs { Machine, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    s.settle()?
+    // A tape that starts hidden has nothing to show until its first `Show`.
+    s.roll(first >= tape.len() || tape[first].kind != .Hide)
+    for i in first..tape.len() {
+        let c = tape[i]
+        match c.kind {
+            .Set => {
+                if c.options != "TypingSpeed" {
+                    if c.options != "Shell" {
+                        log.line(log.paint("31", "WARN: 'Set ${c.options} ${c.args}' has been ignored. Move the directive to the top of the file."))
+                    }
+                    continue
+                }
+                o.set(c.options, c.args)?
+            },
+            .Output => o.outputs.set(c.options, c.args),
+            .Env | .Require => {},
+            _ => {},
+        }
+        log.command(c, !s.recording || c.kind is .Show | .Hide | .Require)
+        if !(c.kind is .Set | .Output | .Env | .Require) { s.perform(c, o, mut stills)? }
+        if s.recording && o.outputs.text != "" {
+            for line in s.lines() { transcript.push_str("$line\n") }
+            transcript.push_str("$RULE\n")
+        }
+    }
+}
+
+/// Records the tape.
+priv fn record(tape: Vec<Command>, first: u64, mut o: Options, env: Vec<(str, str)>, grid: Grid, m: CellMetrics, log: Log) -> Take needs { Machine, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let s = Session.start(o, env, grid, m)?
+    let stills: Vec<(str, Shot)> = []
+    let transcript = std.bytes.Bytes.new()
+    let problem: Option<Fault> = try {
+        s.play(tape, first, mut o, mut stills, mut transcript, log)?
+        .None
+    } catch { Fault { msg } => .Some(Fault { msg }) }
+    let film = Session.close(move s)
+    if problem is .Some(fault) { fail Fault { msg: fault.msg.clone() } }
+    Take { film: move film, stills: move stills, transcript: transcript.to_str() ?? "" }
+}
+
+priv fn sheet_file(dir: str, id: u64) -> str { "$dir/sheet-$id.png" }
+priv fn caret_file(dir: str, id: u64) -> str { "$dir/caret-$id.png" }
+
+/// Draws every distinct layer of the film once. Encoding takes the longest, so that is spread
+/// over the processors.
+priv fn develop(film: Film, mut painter: Painter, dir: str) needs { Native, std.sys.Fs, std.tasks.Tasks } fails { Fault } {
+    let batch: u64 = 16
+    let at: u64 = 0
+    while at < film.sheets.len() {
+        let end = std.num.min(at + batch, film.sheets.len())
+        let canvases: Vec<Canvas> = []
+        for id in at..end {
+            painter.paint(film, id)
+            canvases.push(painter.text.clone())
+        }
+        let files = std.tasks.par_map(canvases, { c => c.png() })
+        for i in 0..files.len() { write_file(sheet_file(dir, at + i), files[i])? }
+        at = end
+    }
+    at = 0
+    while at < film.carets.len() {
+        let end = std.num.min(at + batch, film.carets.len())
+        let canvases: Vec<Canvas> = []
+        for id in at..end { canvases.push(painter.caret(film, film.carets[id])) }
+        let files = std.tasks.par_map(canvases, { c => c.png() })
+        for i in 0..files.len() { write_file(caret_file(dir, at + i), files[i])? }
+        at = end
+    }
+}
+
+/// The frames in the order they play: `LoopOffset` moves the first ones to the end.
+pub fn rotated(timeline: Vec<Shot>, percent: f64) -> Vec<Shot> {
+    let n = timeline.len()
+    if n == 0 { return [] }
+    let offset = (percent / 100.0 * n.to_f64()).ceil()
+    let first = if offset <= 0.0 { 0 } else { offset.to_u64() % n }
+    [timeline[(first + i) % n] for i in 0..n]
+}
+
+/// Lays the frames out as FFmpeg reads them: numbered files, most of which are the same ones.
+priv fn lay_out(shots: Vec<Shot>, dir: str) needs { std.sys.Fs } fails { Fault } {
+    for i in 0..shots.len() {
+        duplicate(sheet_file(dir, shots[i].sheet.to_u64()), "$dir/frame-text-${pad5(i + 1)}.png")?
+        duplicate(caret_file(dir, shots[i].caret.to_u64()), "$dir/frame-cursor-${pad5(i + 1)}.png")?
+    }
+}
+
+/// Copies the numbered frames to `to`, in place of those of an earlier run.
+priv fn keep_frames(from: str, to: str, count: u64) needs { std.sys.Fs } fails { Fault } {
+    try {
+        std.sys.Fs.make_dir_all(to)?
+        for entry in std.sys.Fs.list(to)? {
+            let name = entry.name
+            if (name.starts_with("frame-text-") || name.starts_with("frame-cursor-")) && name.ends_with(".png") {
+                std.sys.Fs.remove(std.path.join(to, name))?
+            }
+        }
+    } catch { _ => fail Fault { msg: "could not write to the directory $to" } }
+    for i in 1..count + 1 {
+        for layer in ["text", "cursor"] {
+            let name = "frame-$layer-${pad5(i)}.png"
+            duplicate("$from/$name", std.path.join(to, name))?
+        }
+    }
+}
+
+priv fn produce(take: Take, o: Options, dir: str, move fonts: Fonts, grid: Grid, log: Log) needs { Native, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    let (w, h) = o.style.frame_size()
+    let painter = Painter.new(move fonts, o.theme, w, h, grid)
+    let developed = try { develop(take.film, mut painter, dir)?; true } catch { _ => false }
+    let Painter { fonts: used, .. } = move painter
+    Fonts.close(move used)
+    if !developed { fail Fault { msg: "could not write the frames to $dir" } }
+
+    let reel = Reel {
+        text: "$dir/frame-text-%05d.png", cursor: "$dir/frame-cursor-%05d.png",
+        bar: "$dir/bar.png", mask: "$dir/mask.png", palette: "$dir/palette.png",
+    }
+    let (tw, th) = o.style.term_size()
+    if o.style.window_bar != "" { write_file(reel.bar, window_bar(o.style, o.theme.background).png())? }
+    if o.style.border_radius > 0 {
+        write_file(reel.mask, corner_mask(tw, th + o.style.bar(), o.style.border_radius).png())?
+    }
+
+    let out = o.outputs
+    if out == (Outputs {}) && take.stills.is_empty() {
+        std.sys.Stdio.eprintln("Nothing to make: the tape has no Output or Screenshot")
+    }
+    if out.gif != "" || out.mp4 != "" || out.webm != "" || out.frames != "" {
+        let shots = rotated(take.film.timeline, o.loop_offset)
+        if shots.is_empty() { fail Fault { msg: "no frames: the tape never shows anything" } }
+        lay_out(shots, dir)?
+        if out.frames != "" {
+            log.line(log.paint("90", "Creating ${out.frames}..."))
+            keep_frames(dir, out.frames, shots.len())?
+        }
+        if out.gif != "" { run_ffmpeg(ffmpeg_args(o, reel, .Palette, reel.palette))? }
+        for (medium, path) in [(Medium.Gif, out.gif.clone()), (Medium.Mp4, out.mp4.clone()), (Medium.Webm, out.webm.clone())] {
+            if path == "" { continue }
+            log.line(log.paint("90", "Creating $path..."))
+            ensure_parent(path)?
+            run_ffmpeg(ffmpeg_args(o, reel, medium, path))?
+        }
+    }
+    for still in take.stills {
+        log.line(log.paint("90", "Creating ${still.0}..."))
+        ensure_parent(still.0)?
+        reel.text = sheet_file(dir, still.1.sheet.to_u64())
+        reel.cursor = caret_file(dir, still.1.caret.to_u64())
+        run_ffmpeg(ffmpeg_args(o, reel, .Still, still.0))?
+    }
+}
+
+/// Plays a parsed tape. `outputs`, if any, replace the videos it asks for.
+pub fn play(tape: Vec<Command>, outputs: Vec<str>, log: Log) needs { Studio } fails { Fault } {
+    if std.sys.which("ffmpeg", .BinaryOnly).is_none() {
+        fail Fault { msg: "ffmpeg is not installed. Install it from https://ffmpeg.org" }
+    }
+    let o = Options.new()
+    let tape_env: Vec<(str, str)> = []
+    let first = prepare(tape, mut o, mut tape_env, log)?
+    // What the user has set wins over the shell's defaults, and the tape over both.
+    let env: Vec<(str, str)> = []
+    if shell_named(o.shell) is .Some(shell) {
+        for pair in shell.env { if std.sys.Env.var(pair.0).is_none() { env.push((pair.0.clone(), pair.1.clone())) } }
+    }
+    env.append_move(move tape_env)
+    env.push(("TERM", "xterm-256color"))
+
+    let fonts = Fonts.open(o)?
+    let m = fonts.metrics
+    let grid = o.style.layout(m.cell_w, m.cell_h)?
+    if o.style.margin_fill != "" && !o.style.margin_fill.starts_with("#")
+        && !(std.sys.Fs.exists(o.style.margin_fill) ?? false) {
+        fail Fault { msg: "unable to read the margin file ${o.style.margin_fill}" }
+    }
+    let dir = make_scratch()?
+    defer { try { std.sys.Fs.remove_tree(dir)? } catch { _ => {} } }
+    let take = record(tape, first, mut o, env, grid, m, log)?
+    if o.outputs.text != "" {
+        ensure_parent(o.outputs.text)?
+        write_file(o.outputs.text, take.transcript)?
+    }
+    if !outputs.is_empty() {
+        o.outputs = Outputs {}
+        for path in outputs { o.outputs.set(extension_of(path), path) }
+    }
+    produce(take, o, dir, move fonts, grid, log)?
+}

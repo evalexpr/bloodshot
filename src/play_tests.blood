@@ -1,0 +1,53 @@
+/// Plays a whole tape and looks at what comes out. Needs bash and FFmpeg.
+namespace bloodshot
+
+/// The last frame FFmpeg finds in a video, as an image.
+priv fn last_frame(video: str, png: str) -> image.Image needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+    run_ffmpeg(["-v", "error", "-nostdin", "-y", "-i", video.clone(), "-update", "1", png.clone()])?
+    load(png)?
+}
+
+priv fn load(png: str) -> image.Image needs { std.sys.Fs } fails { Fault } {
+    try { image.decode(std.sys.Fs.read(png)?, image.Caps {})? } catch { _ => fail Fault { msg: "could not read $png" } }
+}
+
+/// How many pixels have this color, give or take what FFmpeg loses between color spaces.
+priv fn count(img: image.Image, color: vt.Rgb) -> u64 {
+    let n: u64 = 0
+    for i in 0..img.pixels.len() / 4 {
+        let off = (img.pixels[4 * i].to_i64() - color.r.to_i64()).abs()
+            + (img.pixels[4 * i + 1].to_i64() - color.g.to_i64()).abs()
+            + (img.pixels[4 * i + 2].to_i64() - color.b.to_i64()).abs()
+        if off <= 6 { n += 1 }
+    }
+    n
+}
+
+test "a tape becomes a gif, a video, frames, a screenshot and text" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodshot-test")?
+        let dir = tmp.path().clone()
+        defer tmp.close()?
+        let src = "Output \"$dir/a.gif\"\nOutput \"$dir/a.mp4\"\nOutput \"$dir/a.txt\"\nOutput \"$dir/frames/\"\nSet Width 501\nSet Height 300\nSet Padding 20\nSet Margin 10\nSet MarginFill \"#6b50ff\"\nSet TypingSpeed 10ms\nEnv HOME \"$dir\"\nHide\nType \"clear\"\nEnter\nSleep 200ms\nShow\nType \"printf '\\e[48;2;0;200;0m    \\e[0m\\n'\"\nEnter\nWait\nScreenshot \"$dir/a.png\"\nSleep 200ms"
+        let tape = parse_tape(src)
+        let outcome = try { play(tape.commands, [], Log { quiet: true, color: false })?; "" } catch { Fault { msg } => msg }
+        assert outcome == ""
+
+        // Four cells of green background, whatever the size of the font.
+        let still = load("$dir/a.png")?
+        assert still.w == 501 && still.h == 300
+        let green = count(still, vt.Rgb.new(0, 200, 0))
+        assert green > 4 * 8 * 16
+        // A 10 pixel frame of the margin's color.
+        assert count(still, rgb(0x6b50ff)) == 501 * 300 - 481 * 280
+
+        let gif = last_frame("$dir/a.gif", "$dir/gif.png")?
+        assert gif.w == 501 && gif.h == 300
+        let video = last_frame("$dir/a.mp4", "$dir/mp4.png")?
+        assert video.w == 502 && video.h == 300
+
+        assert std.sys.Fs.read_text("$dir/a.txt")?.contains("> printf")
+        assert std.sys.Fs.exists("$dir/frames/frame-text-00001.png")?
+        assert std.sys.Fs.exists("$dir/frames/frame-cursor-00010.png")?
+    }
+}

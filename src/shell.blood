@@ -1,0 +1,63 @@
+/// How each shell is started so that it shows a plain `> ` prompt, reads no configuration and
+/// keeps no history. Commands and prompts are those of `shell.go` in charmbracelet/vhs.
+namespace bloodshot
+
+pub struct Shell {
+    pub program: str,
+    pub args: Vec<str>,
+    /// Defaults the caller's environment and `Env` commands override.
+    pub env: Vec<(str, str)> = [],
+}
+
+priv const BASH_PROMPT: str = "\\[\\e[38;2;90;86;224m\\]> \\[\\e[0m\\]"
+
+pub fn shell_named(name: str) -> Option<Shell> {
+    .Some(match name {
+        "bash" => Shell {
+            program: "bash",
+            args: ["--noprofile", "--norc", "--login", "+o", "history"],
+            env: [("PS1", BASH_PROMPT), ("BASH_SILENCE_DEPRECATION_WARNING", "1")],
+        },
+        "zsh" => Shell {
+            program: "zsh",
+            args: ["--histnostore", "--no-rcs"],
+            env: [("PROMPT", "%F{#5B56E0}> %F{reset_color}")],
+        },
+        "fish" => Shell {
+            program: "fish",
+            args: [
+                "--login", "--no-config", "--private",
+                "-C", "function fish_greeting; end",
+                "-C", "function fish_prompt; set_color 5B56E0; echo -n \"> \"; set_color normal; end",
+            ],
+        },
+        "powershell" => Shell {
+            program: "powershell",
+            args: [
+                "-NoLogo", "-NoExit", "-NoProfile", "-Command",
+                "Set-PSReadLineOption -HistorySaveStyle SaveNothing; function prompt { Write-Host '>' -NoNewLine -ForegroundColor Blue; return ' ' }",
+            ],
+        },
+        "pwsh" => Shell {
+            program: "pwsh",
+            args: [
+                "-Login", "-NoLogo", "-NoExit", "-NoProfile", "-Command",
+                "Set-PSReadLineOption -HistorySaveStyle SaveNothing; Function prompt { Write-Host -ForegroundColor Blue -NoNewLine '>'; return ' ' }",
+            ],
+        },
+        "cmd" => Shell { program: "cmd.exe", args: ["/k", "prompt=^> "] },
+        "nu" => Shell {
+            program: "nu",
+            args: [
+                "--execute",
+                "$$env.PROMPT_COMMAND = {'\x1b[;38;2;91;86;224m>\x1b[m '}; $$env.PROMPT_COMMAND_RIGHT = {''}",
+            ],
+        },
+        "osh" => Shell { program: "osh", args: ["--norc"], env: [("PS1", BASH_PROMPT)] },
+        "xonsh" => Shell {
+            program: "xonsh",
+            args: ["--no-rc", "-D", "PROMPT=\x1b[;38;2;91;86;224m>\x1b[m "],
+        },
+        _ => return .None,
+    })
+}

@@ -1,0 +1,361 @@
+/// Parses tapes into commands. Grammar and messages follow `parser/parser.go` of
+/// charmbracelet/vhs (MIT, see LICENSE).
+namespace bloodshot
+
+/// One tape command: `options` holds a setting name, a per-key delay or an output extension,
+/// `args` the rest.
+@derive(Eq, Show)
+pub struct Command {
+    pub kind: Tok,
+    pub options: str = "",
+    pub args: str = "",
+}
+
+@derive(Eq, Show)
+pub struct ParseError {
+    pub line: u64,
+    pub column: u64,
+    pub literal: str,
+    pub msg: str,
+}
+
+@derive(Eq, Show)
+pub struct Tape {
+    pub commands: Vec<Command>,
+    pub errors: Vec<ParseError>,
+}
+
+/// How deep `Source` may nest, which ends a tape that sources itself.
+priv const MAX_SOURCE_DEPTH: u64 = 16
+
+priv struct Parser {
+    lexer: Lexer,
+    cur: Token,
+    peek: Token,
+    errors: Vec<ParseError>,
+    depth: u64,
+}
+
+/// Parses a tape, reading the tapes it sources relative to the working directory.
+pub fn parse_tape(src: str) -> Tape needs { std.sys.Fs } { parse_at(src, 0) }
+
+priv fn parse_at(src: str, depth: u64) -> Tape needs { std.sys.Fs } {
+    let lexer = Lexer.new(src)
+    let cur = lexer.next()
+    let peek = lexer.next()
+    let p = Parser { lexer: move lexer, cur: move cur, peek: move peek, errors: [], depth }
+    let commands: Vec<Command> = []
+    while p.cur.kind != .Eof {
+        if p.cur.kind == .Source {
+            for c in move p.source() { commands.push(move c) }
+        } else if p.cur.kind != .Comment {
+            commands.push(p.command())
+        }
+        p.advance()
+    }
+    let Parser { errors, .. } = move p
+    Tape { commands: move commands, errors: move errors }
+}
+
+priv fn Parser.advance(mut p: Parser) {
+    let next = p.lexer.next()
+    p.cur = std.mem.replace(mut p.peek, move next)
+}
+
+priv fn Parser.error_cur(mut p: Parser, msg: str) {
+    p.errors.push(ParseError {
+        line: p.cur.line, column: p.cur.column, literal: p.cur.literal.clone(), msg: msg.clone(),
+    })
+}
+
+priv fn Parser.error_peek(mut p: Parser, msg: str) {
+    p.errors.push(ParseError {
+        line: p.peek.line, column: p.peek.column, literal: p.peek.literal.clone(), msg: msg.clone(),
+    })
+}
+
+/// Takes the next token's text and steps onto it.
+priv fn Parser.take(mut p: Parser) -> str {
+    p.advance()
+    p.cur.literal.clone()
+}
+
+priv fn Parser.command(mut p: Parser) -> Command {
+    let kind = p.cur.kind
+    match kind {
+        .Space | .Backspace | .Delete | .Insert | .Enter | .Escape | .Tab | .Down | .Left | .Right
+        | .Up | .PageUp | .PageDown | .ScrollUp | .ScrollDown => {
+            let options = p.speed()
+            let args = if p.peek.kind == .Number { p.take() } else { "1" }
+            Command { kind, options, args }
+        },
+        .Set => p.setting(),
+        .Output => p.output(),
+        .Sleep => Command { kind, args: p.time() },
+        .Type => {
+            let options = p.speed()
+            Command { kind, options, args: p.words() }
+        },
+        .Copy => Command { kind, args: p.words() },
+        .Ctrl => p.ctrl(),
+        .Alt => p.modified("alt"),
+        .Shift => p.modified("shift"),
+        .Hide | .Show | .Paste => Command { kind },
+        .Require => {
+            if p.peek.kind != .Text { p.error_peek("${p.cur.literal} expects one string") }
+            Command { kind, args: p.take() }
+        },
+        .Wait => p.wait(),
+        .Screenshot => p.screenshot(),
+        .Env => {
+            let options = p.take()
+            if p.peek.kind != .Text { p.error_peek("${p.cur.literal} expects string") }
+            Command { kind, options, args: p.take() }
+        },
+        _ => {
+            p.error_cur("Invalid command: ${p.cur.literal}")
+            Command { kind: .Illegal }
+        },
+    }
+}
+
+/// `@<time>`, or `""`.
+priv fn Parser.speed(mut p: Parser) -> str {
+    if p.peek.kind != .At { return "" }
+    p.advance()
+    p.time()
+}
+
+/// `<number>[ms|s|m]`; a bare number is in seconds.
+priv fn Parser.time(mut p: Parser) -> str {
+    if p.peek.kind != .Number {
+        p.error_cur("Expected time after ${p.cur.literal}")
+        return ""
+    }
+    let number = p.take()
+    if p.peek.kind is .Milliseconds | .Seconds | .Minutes { "$number${p.take()}" } else { "${number}s" }
+}
+
+/// Strings, joined by single spaces.
+priv fn Parser.words(mut p: Parser) -> str {
+    if p.peek.kind != .Text { p.error_peek("${p.cur.literal} expects string") }
+    let words: Vec<str> = []
+    while p.peek.kind == .Text { words.push(p.take()) }
+    std.text.join(words, " ")
+}
+
+/// Checks a pattern now, so a bad one is an error in the tape and not in the recording.
+pub fn compile_pattern(pattern: str) -> Option<regex.Matcher> {
+    try { .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?) } catch { _ => .None }
+}
+
+/// `Wait[+Line|+Screen][@<timeout>] [/<regex>/]`
+priv fn Parser.wait(mut p: Parser) -> Command {
+    let args = "Line"
+    if p.peek.kind == .Plus {
+        p.advance()
+        if p.peek.kind != .Text || (p.peek.literal != "Line" && p.peek.literal != "Screen") {
+            p.error_peek("Wait+ expects Line or Screen")
+            return Command { kind: .Wait }
+        }
+        args = p.take()
+    }
+    let options = p.speed()
+    if options != "" && (parse_duration(options) ?? 0) == 0 {
+        p.error_peek("Wait expects positive duration")
+        return Command { kind: .Wait, options, args }
+    }
+    if p.peek.kind != .Regex { return Command { kind: .Wait, options, args } }
+    let pattern = p.take()
+    if compile_pattern(pattern).is_none() {
+        p.error_cur("Invalid regular expression '$pattern'")
+    }
+    Command { kind: .Wait, options, args: "$args $pattern" }
+}
+
+/// `Ctrl[+Alt][+Shift]+<char>`
+priv fn Parser.ctrl(mut p: Parser) -> Command {
+    let args: Vec<str> = []
+    let modifiers = true
+    while p.peek.kind == .Plus {
+        p.advance()
+        let kind = p.peek.kind
+        if kind is .Alt | .Shift {
+            if !modifiers {
+                p.error_cur("Modifiers must come before other characters")
+                args.clear()
+                continue
+            }
+            args.push(p.take())
+            continue
+        }
+        modifiers = false
+        let ok = match kind {
+            .Enter | .Space | .Backspace | .Minus | .At | .LeftBracket | .RightBracket | .Caret
+            | .Backslash | .Left | .Right | .Up | .Down => true,
+            .Text => p.peek.literal.len() == 1,
+            _ => false,
+        }
+        if ok {
+            args.push(p.take())
+        } else {
+            p.error_cur("Not a valid modifier")
+            p.error_cur("Invalid control argument: ${p.cur.literal}")
+            p.advance()
+        }
+    }
+    if args.is_empty() { p.error_cur("Expected control character with args, got ${p.cur.literal}") }
+    Command { kind: .Ctrl, args: std.text.join(args, " ") }
+}
+
+/// `Alt+<key>` and `Shift+<key>`
+priv fn Parser.modified(mut p: Parser, name: str) -> Command {
+    let kind = p.cur.kind
+    if p.peek.kind == .Plus {
+        p.advance()
+        if p.peek.kind is .Text | .Enter | .LeftBracket | .RightBracket | .Tab {
+            return Command { kind, args: p.take() }
+        }
+    }
+    p.error_cur("Expected $name character, got ${p.cur.literal}")
+    Command { kind }
+}
+
+/// The extension of a path with its dot, or `""`.
+pub fn extension_of(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return "" }
+        if path.byte(i) == '.' { return path[i..] }
+    }
+    ""
+}
+
+priv fn Parser.output(mut p: Parser) -> Command {
+    if p.peek.kind != .Text {
+        p.error_cur("Expected file path after output")
+        return Command { kind: .Output }
+    }
+    let options = extension_of(p.peek.literal).clone()
+    if options == "" {
+        options = ".png"
+        if !p.peek.literal.ends_with("/") { p.error_peek("Expected folder with trailing slash") }
+    }
+    Command { kind: .Output, options, args: p.take() }
+}
+
+priv fn is_hex_color(s: str) -> bool {
+    if s.len() != 7 || s.byte(0) != '#' { return false }
+    for i in 1u64..7 {
+        let c = s.byte(i)
+        if !(is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+/// `Set <setting> <value>`
+priv fn Parser.setting(mut p: Parser) -> Command {
+    let setting = p.peek.kind
+    if !setting.is_setting() {
+        p.error_peek("Unknown setting: ${p.peek.literal}")
+        p.advance()
+        return Command { kind: .Set, args: p.take() }
+    }
+    let options = p.take()
+    let args = match setting {
+        .WaitTimeout => p.time(),
+        .WaitPattern => {
+            let pattern = p.take()
+            if compile_pattern(pattern).is_none() { p.error_cur("Invalid regexp pattern: $pattern") }
+            pattern
+        },
+        .LoopOffset => {
+            let percent = p.take()
+            if p.peek.kind == .Percent { p.advance() }
+            if percent.ends_with("%") { percent } else { "$percent%" }
+        },
+        .TypingSpeed => {
+            let speed = p.take()
+            if p.peek.kind is .Milliseconds | .Seconds { "$speed${p.take()}" } else { "${speed}s" }
+        },
+        .WindowBar => {
+            let bar = p.take()
+            if !(bar is "" | "Colorful" | "ColorfulRight" | "Rings" | "RingsRight") {
+                p.error_cur("$bar is not a valid bar style.")
+            }
+            bar
+        },
+        .MarginFill => {
+            let fill = p.take()
+            if fill.starts_with("#") && !is_hex_color(fill) {
+                p.error_cur("\"$fill\" is not a valid color.")
+            }
+            fill
+        },
+        .CursorBlink => {
+            let value = p.take()
+            if p.cur.kind != .Boolean { p.error_cur("expected boolean value.") }
+            value
+        },
+        _ => p.take(),
+    }
+    Command { kind: .Set, options, args }
+}
+
+priv fn Parser.screenshot(mut p: Parser) -> Command {
+    if p.peek.kind != .Text {
+        p.error_cur("Expected path after Screenshot")
+        p.advance()
+        return Command { kind: .Screenshot }
+    }
+    if extension_of(p.peek.literal) != ".png" {
+        p.error_peek("Expected file with .png extension")
+        p.advance()
+        return Command { kind: .Screenshot }
+    }
+    Command { kind: .Screenshot, args: p.take() }
+}
+
+/// The commands of a sourced tape without its outputs, which would replace this tape's.
+priv fn Parser.source(mut p: Parser) -> Vec<Command> needs { std.sys.Fs } {
+    if p.peek.kind != .Text {
+        p.error_cur("Expected path after Source")
+        p.advance()
+        return []
+    }
+    let path = p.peek.literal.clone()
+    let problem = ""
+    let found: Vec<Command> = []
+    if extension_of(path) != ".tape" {
+        problem = "Expected file with .tape extension"
+    } else if p.depth >= MAX_SOURCE_DEPTH {
+        problem = "Nested Source detected"
+    } else {
+        let text: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                problem = "File $path not found"
+                .None
+            },
+            _ => {
+                problem = "Unable to read file: $path"
+                .None
+            },
+        }
+        if text is .Some(src) {
+            if src.is_empty() {
+                problem = "Source tape: $path is empty"
+            } else {
+                let tape = parse_at(src, p.depth + 1)
+                if tape.errors.len() > 0 {
+                    problem = "$path has ${tape.errors.len()} errors"
+                } else {
+                    for c in move tape.commands { if c.kind != .Output { found.push(move c) } }
+                }
+            }
+        }
+    }
+    if problem != "" { p.error_peek(problem) }
+    p.advance()
+    found
+}

@@ -1,0 +1,232 @@
+# Theme credits
+
+From [VHS themes.json](https://github.com/charmbracelet/vhs/blob/7952ba1889d6a4349a1e70f4d5c2d00d731dad7a/themes.json), MIT. Individual credits where supplied:
+
+- 3024 Day: 0x3024 https://github.com/0x3024
+- 3024 Night: 0x3024 https://github.com/0x3024
+- Adventure: hongzimao https://github.com/hongzimao/iTerm2-Color-Schemes
+- AdventureTime: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Afterglow: yabatadesign https://github.com/YabataDesign/afterglow-itermcolors
+- AlienBlood: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Andromeda: memije https://github.com/memije, EliverLara https://github.com/EliverLara/
+- Argonaut: effkay https://github.com/effkay/iTerm-argonaut
+- Arthur: baskerville https://github.com/baskerville/iTerm-2-Color-Themes
+- AtelierSulphurpool: atelierbram http://atelierbram.github.io/syntax-highlighting/atelier-schemes/sulphurpool/
+- Atom: bahlo https://github.com/bahlo/iterm-colors
+- AtomOneLight: iamstarkov https://github.com/iamstarkov
+- Aurora: fcsmJS https://github.com/fcsmJS/iTerm2-Color-Schemes
+- ayu: alebcay https://github.com/alebcay
+- ayu_light: alebcay https://github.com/alebcay
+- Banana Blueberry: ReagentX https://github.com/ReagentX
+- Batman: pyrophos https://github.com/pyrophos
+- Belafonte Day: idleberg https://github.com/idleberg
+- Belafonte Night: idleberg https://github.com/idleberg
+- BirdsOfParadise: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Blue Matrix: ReagentX https://github.com/ReagentX
+- BlueBerryPie: murmurlilia https://www.instagram.com/the.julias, fitz123 https://github.com/fitz123
+- Borland: delip https://gist.github.com/delip/9e16c606d9331d69d681
+- Breeze: KDE https://kde.org, nieltg https://github.com/nieltg
+- Bright Lights: tw15egan https://github.com/tw15egan
+- Broadcast: vinkla https://github.com/vinkla/broadcast-theme
+- Brogrammer: bahlo https://github.com/bahlo/iterm-colors
+- Bubbles: jos3s https://github.com/jos3s
+- Builtin Solarized Dark: Solarized web site http://ethanschoonover.com/solarized
+- Builtin Solarized Light: Solarized web site http://ethanschoonover.com/solarized
+- C64: idleberg https://github.com/idleberg
+- Calamity: Pustur https://github.com/Pustur
+- Chalk: achalv https://github.com/achalv/chalk
+- ChallengerDeep: challenger-deep-theme https://github.com/challenger-deep-theme/vim, eendroroy https://github.com/eendroroy
+- Chester: KH https://github.com/spectralkh
+- Ciapre: zdj https://github.com/zdj/themes/tree/master/iterm2
+- CLRS: jasonlong https://github.com/jasonlong/iterm-clrs
+- Cobalt Neon: vazquez https://github.com/vazquez/cobalt-neon-iterm
+- Cobalt2: wesbos https://github.com/wesbos/Cobalt2-iterm
+- coffee_theme: cbitterfield https://github.com/cbitterfield
+- CrayonPonyFish: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Cyberdyne: ReagentX https://github.com/ReagentX
+- cyberpunk: Murderlon https://github.com/Murderlon/cyberpunk-iterm
+- Darkside: bahlo https://github.com/bahlo/iterm-colors
+- deep: ADoyle https://github.com/adoyle-h
+- DimmedMonokai: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Django: Jannis Leidel https://code.djangoproject.com/wiki/TextMate, threespot.com https://threespot.com
+- DjangoRebornAgain: christopherscott https://github.com/christopherscott/django-reborn, Jannis Leidel https://code.djangoproject.com/wiki/TextMate
+- DjangoSmooth: Jannis Leidel https://code.djangoproject.com/wiki/TextMate, threespot.com https://threespot.com
+- Doom Peacock: Emacs Doom Peacock theme https://github.com/hlissner/emacs-doom-themes
+- DoomOne: Emacs Doom default theme https://github.com/hlissner/emacs-doom-themes
+- DotGov: U.S. Web Design Standards https://standards.usa.gov/visual-style/
+- Dracula: zenorocha https://github.com/zenorocha/dracula-theme
+- Dracula+: zenorocha https://github.com/zenorocha/dracula-theme
+- DraculaPlus: jos3s https://github.com/jos3s
+- Duotone Dark: chibicode http://chibicode.com, simurai https://github.com/simurai
+- Earthsong: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Elemental: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Elementary: elementary.io https://elementary.io/, 987poiuytrewq https://github.com/987poiuytrewq
+- ENCOM: Josh Braun http://wideaperture.net
+- Espresso Libre: jurgemaister https://github.com/jurgemaister/Espresso-Libre
+- Fahrenheit: jonascarpay https://github.com/jonascarpay, fcpg https://github.com/fcpg
+- Fideloper: Fideloper http://fideloper.com/
+- FirefoxDev: Or3stis https://github.com/Or3stis
+- Firewatch: Sebastian Szturo https://github.com/SebastianSzturo, Ben Styles https://github.com/leeds-ebooks, Firewatch game http://www.firewatchgame.com/
+- FishTank: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Flat: ahmetsulek https://github.com/ahmetsulek/flat-terminal
+- Flatland: realchaseadams http://www.snip2code.com/Snippet/148193/Flatland-color-scheme-for-iTerm2
+- Floraverse: papayakitty http://floraverse.com/
+- ForestBlue: olkinn https://github.com/olkinn/forest-blue-iTerm
+- Framer: markogresak https://github.com/markogresak, Framer https://framer.com
+- FrontEndDelight: zdj https://github.com/zdj/themes/tree/master/iterm2
+- FunForrest: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Galaxy: jglovier https://github.com/jglovier/galaxy-theme-iterm
+- Galizur: Raziel Anarki https://github.com/razielanarki
+- Ganyu: resyfer https://github.com/resyfer
+- Github: Github https://github.com/
+- Glacier: bahlo https://github.com/bahlo/iterm-colors
+- Glorious: alex https://github.com/AlexMailo
+- Grape: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Gruvbox Light: morhetz https://github.com/morhetz, reynn https://github.com/reynn
+- Guezwhoz: Egor Lem https://github.com/guesswhozzz/guezwhoz-iterm2-theme
+- Hardcore: hardcore https://github.com/hardcore/iTerm-colors
+- Harper: idleberg https://github.com/idleberg/Harper-iTerm2
+- Highway: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Hipster Green: Unkulunkulu https://github.com/Unkulunkulu
+- Hivacruz: Yann Defretin https://github.com/kinoute/hivacruz-itermcolors
+- Hopscotch: Jan T. Sott https://github.com/idleberg/Hopscotch
+- Hopscotch.256: Jan T. Sott https://github.com/idleberg/Hopscotch
+- Horizon: wafelack https://github.com/wafelack
+- Hurtado: juanghurtado https://github.com/juanghurtado/dotfiles
+- Hybrid: luan https://gist.github.com/luan/6362811
+- Hyper: shivang https://github.com/ShivangMathur1
+- iceberg-dark: cocopon https://github.com/cocopon/iceberg.vim, pbnj https://github.com/pbnj
+- iceberg-light: cocopon https://github.com/cocopon/iceberg.vim, pbnj https://github.com/pbnj
+- IC_Green_PPL: zdj https://github.com/zdj/themes/tree/master/iterm2
+- IC_Orange_PPL: zdj https://github.com/zdj/themes/tree/master/iterm2
+- idleToes: idleFingers http://www.idlefingers.co.uk/
+- IR_Black: meqif https://gist.github.com/meqif/1238378
+- Jackie Brown: Unkulunkulu https://github.com/Unkulunkulu
+- Japanesque: aereal https://github.com/aereal/dotfiles/blob/master/colors/Japanesque/Japanesque.itermcolors
+- Jellybeans: qtpi https://github.com/qtpi/Jellybeans.itermcolors
+- JetBrains Darcula: vitstr https://github.com/vitstr
+- jubi: Julia Tretel https://github.com/jutretel
+- Kolorit: thomaspaulmann https://github.com/thomaspaulmann
+- Lab Fox: theatlasroom https://github.com/theatlasroom, Gitlab design system https://design.gitlab.com
+- Laser: ReagentX https://github.com/ReagentX
+- Later This Evening: vilhalmer https://github.com/vilhalmer/System/tree/master/terminal-themes
+- Lavandula: zdj https://github.com/zdj/themes/tree/master/iterm2
+- LiquidCarbon: markcho https://github.com/markcho/iTerm2_LiquidCarbon
+- LiquidCarbonTransparent: markcho https://github.com/markcho/iTerm2_LiquidCarbon
+- LiquidCarbonTransparentInverse: markcho https://github.com/markcho/iTerm2_LiquidCarbon
+- lovelace: nalanbar https://github.com/nalanbar, elenapan https://github.com/elenapan
+- Material: stoeffel https://github.com/stoeffel/material-iterm
+- MaterialDark: stoeffel https://github.com/stoeffel/material-iterm
+- MaterialDarker: jos3s https://github.com/jos3s
+- MaterialOcean: kaicataldo https://github.com/kaicataldo/material.vim/blob/master/terminal-colors/iterm2/material-ocean.itermcolors, fr3fou https://github.com/fr3fou
+- Mathias: mathiasbynens https://github.com/mathiasbynens/dotfiles
+- Medallion: zdj https://github.com/zdj/themes/tree/master/iterm2
+- midnight-in-mojave: OberstKrueger https://github.com/oberstkrueger, Human Interface Guidelines https://developer.apple.com/design/human-interface-guidelines/macos/overview/themes/
+- Mirage: Tristan Remy https://github.com/tristanremy/mirage, Gomah https://github.com/Gomah/mirage-iterm
+- Misterioso: flooose https://github.com/flooose/misterioso-iterm2
+- Molokai: tomasr https://github.com/tomasr/molokai
+- MonaLisa: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Monokai Cmder: vdurante https://github.com/vdurante/windows-terminal-monokai-cmder
+- Monokai Pro: monokai https://monokai.pro
+- Monokai Pro (Filter Octagon): monokai https://monokai.pro
+- Monokai Soda: deepsweet https://github.com/deepsweet/Monokai-Soda-iTerm
+- Monokai Vivid: vitalymak https://github.com/vitalymak/iTerm2-Color-Schemes
+- Moonlight II: atomiks https://github.com/atomiks
+- N0tch2k: baskerville https://github.com/baskerville/iTerm-2-Color-Themes
+- Neopolitan: daytonn https://github.com/daytonn/iTerm2-Color-Schemes
+- Neutron: Ch4s3 https://github.com/Ch4s3/iTerm2-Neutron
+- Night Owlish Light: praveenpuglia https://github.com/praveenpuglia, sdras https://github.com/sdras
+- NightLion v1: Curvve Media http://www.curvve.com/blog/category/themes/
+- NightLion v2: Curvve Media http://www.curvve.com/blog/category/themes/
+- Nocturnal Winter: Shriram Balaji https://github.com/Shriram-Balaji
+- nord: Teraskull https://github.com/Teraskull
+- OceanicMaterial: rahulpatel https://github.com/rahulpatel
+- Ollie: zdj https://github.com/zdj/themes/tree/master/iterm2
+- OneDark: azrikahar https://github.com/azrikahar
+- OneHalfDark: sonph https://github.com/sonph
+- OneHalfLight: sonph https://github.com/sonph
+- OneStar: jos3s https://github.com/jos3s
+- Operator Mono Dark: vharadkou https://github.com/vharadkou/OperatorMonoDarkTheme, dreamyguy https://github.com/dreamyguy/iterm-theme-operator-mono-dark
+- Overnight Slumber: Cristian Velasquez Ramos https://github.com/cevr/overnight, Gomah https://github.com/Gomah/overnight-slumber-iterm
+- PaleNightHC: Mattia Astorino https://github.com/equinusocio, Kasper https://github.com/Kasper-Liu
+- Pandora: milosmatic https://github.com/milosmatic/Pandora-iterm
+- Paraiso Dark: idleberg https://github.com/idleberg
+- PaulMillr: paulmillr https://github.com/paulmillr/dotfiles/tree/master/terminal
+- PencilDark: mattly https://github.com/mattly/iterm-colors-pencil
+- PencilLight: mattly https://github.com/mattly/iterm-colors-pencil
+- Piatto Light: kovv https://github.com/kovv
+- Pnevma: baskerville https://github.com/baskerville/iTerm-2-Color-Themes
+- Popping and Locking: Hedinn Eiriksson https://github.com/hedinne, didierbroska https://github.com/didierbroska
+- primary: jayanthkoushik https://github.com/jayanthkoushik, google https://github.com/google/vim-colorscheme-primary
+- Pro Light: crowsonkb https://github.com/crowsonkb, iterm_schemer https://github.com/crowsonkb/iterm_schemer
+- Purple Rain: msorre2 https://github.com/msorre2
+- purplepeter: DeChamp https://github.com/dechamp
+- QB64 Super Dark Blue: jmmv https://github.com/jmmv
+- Rapture: Pustur https://github.com/Pustur
+- Raycast_Dark: thomaspaulmann https://github.com/thomaspaulmann, itsnwa https://github.com/itsnwa
+- Raycast_Light: thomaspaulmann https://github.com/thomaspaulmann, itsnwa https://github.com/itsnwa
+- rebecca: vic https://github.com/vic
+- Red Planet: ibrokemypie https://github.com/ibrokemypie, eliquious https://github.com/eliquious
+- Retrowave: Chrissy LeMaire https://github.com/potatoqualitee
+- Rippedcasts: mdw123 https://github.com/mdw123/rippedcasts
+- Rouge 2: Josef Aidt https://github.com/josefaidt/rouge-theme, Sam Rose https://github.com/samrose3
+- Royal: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Ryuuko: dylanaraps https://github.com/dylanaraps, iandrewt https://github.com/iandrewt
+- Sakura: 0xN0ri https://github.com/0xN0ri, zdj https://github.com/zdj
+- Scarlet Protocol: ReagentX https://github.com/ReagentX
+- SeaShells: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Serendipity Midnight: Michael Andreuzza https://github.com/michael-andreuzza, Chaphasilor https://github.com/Chaphasilor
+- Serendipity Morning: Michael Andreuzza https://github.com/michael-andreuzza, Chaphasilor https://github.com/Chaphasilor
+- Serendipity Sunset: Michael Andreuzza https://github.com/michael-andreuzza, Chaphasilor https://github.com/Chaphasilor
+- Seti: jesseweed https://github.com/jesseweed/seti-syntax/, philduffy https://github.com/willmanduffy/seti-iterm
+- shades-of-purple: ahmadawais https://github.com/ahmadawais/shades-of-purple-iterm2, fr3fou https://github.com/fr3fou
+- Shaman: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Slate: deneshshan https://github.com/deneshshan
+- SleepyHollow: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Smyck: hukl https://github.com/hukl/Smyck-Color-Scheme
+- SoftServer: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Solarized Darcula: @rickhanlonii https://github.com/rickhanlonii
+- Solarized Dark Higher Contrast: heisters https://gist.github.com/heisters/1015503
+- Sonoran Gothic: d-mckee https://github.com/d-mckee
+- Sonoran Sunrise: d-mckee https://github.com/d-mckee
+- Spacedust: mhallendal https://github.com/mhallendal/spacedust-theme, Couto https://github.com/Couto
+- SpaceGray: ryentzer https://github.com/ryentzer/SpaceGray-iTerm
+- SpaceGray Eighties: mhkeller https://github.com/mhkeller/spacegray-eighties-iterm
+- SpaceGray Eighties Dull: mhkeller https://github.com/mhkeller/spacegray-eighties-iterm
+- Spiderman: pyrophos https://github.com/pyrophos
+- Spring: t3chnoboy https://github.com/t3chnoboy/spring-iTerm
+- Square: baskerville https://github.com/baskerville/iTerm-2-Color-Themes
+- Sublette: sublee https://github.com/sublee
+- Subliminal: gdsrosa https://github.com/gdsrosa/subliminal-itermcolors
+- Sundried: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Symfonic: Symfony http://symfony.com/doc/current/book/index.html
+- synthwave: brettstil https://github.com/brettstil/
+- synthwave-everything: smithbm2316 https://github.com/smithbm2316, robb0wen https://github.com/robb0wen
+- Tango Adapted: crowsonkb https://github.com/crowsonkb, iterm_schemer https://github.com/crowsonkb/iterm_schemer
+- Tango Half Adapted: crowsonkb https://github.com/crowsonkb, iterm_schemer https://github.com/crowsonkb/iterm_schemer
+- Teerb: Teerb https://gist.github.com/teerb/1360453
+- Thayer Bright: t3chnoboy https://github.com/t3chnoboy/thayer-bright-iTerm
+- The Hulk: pyrophos https://github.com/pyrophos
+- Tinacious Design (Dark): Tina Holly https://tinaciousdesign.com
+- Tinacious Design (Light): Tina Holly https://tinaciousdesign.com
+- Tomorrow: tinted-theming https://github.com/tinted-theming/base16-schemes/blob/main/tomorrow.yaml
+- Tomorrow Night: tinted-theming https://github.com/tinted-theming/base16-schemes/blob/main/tomorrow-night.yaml
+- Tomorrow Night Burns: ashwinv11 https://github.com/ashwinv11/
+- Tomorrow Night Eighties: name, link
+- ToyChest: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Treehouse: zdj https://github.com/zdj/themes/tree/master/iterm2
+- Twilight: stefri https://gist.github.com/stefri/1183140
+- Ubuntu: Maximus http://superuser.com/questions/497240/ubuntu-purple-terminal-colors-in-conemu, stepin https://github.com/stepin
+- UnderTheSea: peterpme https://github.com/peterpme
+- Unikitty: jakebathman https://github.com/jakebathman
+- Urple: zdj https://github.com/zdj/themes/tree/master/iterm2
+- VibrantInk: asanghi https://github.com/asanghi/vibrantinklion
+- Violet Dark: ashfinal https://github.com/ashfinal/vim-colors-violet
+- Violet Light: ashfinal https://github.com/ashfinal/vim-colors-violet
+- WarmNeon: PyCharm http://www.jetbrains.com/pycharm/, firewut https://github.com/firewut
+- Wez: wez https://gist.github.com/wez/850268/
+- Whimsy: Rod https://github.com/rod
+- WildCherry: mashaal https://github.com/mashaal/wild-cherry
+- Wombat: djoyner https://github.com/djoyner/iTerm2-wombat
+- Wryan: baskerville https://github.com/baskerville/iTerm-2-Color-Themes
+- Zenburn: Zenburn http://sunaku.github.io/zenburn-terminal-color-scheme.html

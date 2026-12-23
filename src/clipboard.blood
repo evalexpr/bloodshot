@@ -1,0 +1,31 @@
+/// The system clipboard, through the programs that come with it.
+namespace bloodshot
+
+/// Runs `script` with `text` as its `$1`. None of its text is read as shell code.
+priv fn run_script(script: str, text: str) -> str needs { std.sys.Process } fails { Fault } {
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", script.clone(), "sh", text.clone()]
+    cmd.timeout_ns = 5 * NS_PER_SEC
+    try { std.sys.Process.run(cmd)?.stdout.clone() } catch {
+        _ => fail Fault { msg: "could not use the clipboard: it needs pbcopy, wl-clipboard, xclip or xsel" },
+    }
+}
+
+// xclip and wl-copy stay behind to serve the clipboard, so they must not hold our pipes.
+priv const COPY: str = r#"
+if command -v pbcopy >/dev/null; then printf %s "$1" | pbcopy
+elif [ -n "$WAYLAND_DISPLAY" ]; then printf %s "$1" | wl-copy >/dev/null 2>&1
+elif command -v xclip >/dev/null; then printf %s "$1" | xclip -in -selection clipboard >/dev/null 2>&1
+else printf %s "$1" | xsel --input --clipboard; fi
+"#
+
+priv const PASTE: str = r#"
+if command -v pbpaste >/dev/null; then pbpaste
+elif [ -n "$WAYLAND_DISPLAY" ]; then wl-paste --no-newline
+elif command -v xclip >/dev/null; then xclip -out -selection clipboard
+else xsel --output --clipboard; fi
+"#
+
+pub fn clipboard_write(text: str) needs { std.sys.Process } fails { Fault } { let _ = run_script(COPY, text)? }
+
+pub fn clipboard_read() -> str needs { std.sys.Process } fails { Fault } { run_script(PASTE, "")? }

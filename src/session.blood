@@ -1,0 +1,208 @@
+/// A shell on a pseudo-terminal and the recording of its screen. One loop feeds the terminal and
+/// takes the frames, and frames are drawn only after the tape is done, so slow drawing cannot
+/// change the timing.
+namespace bloodshot
+
+/// How long the shell must be quiet before the tape starts, and how long that may take.
+priv const QUIET: u64 = 100_000_000
+priv const START_TIMEOUT: u64 = 5_000_000_000
+/// How long the cursor stays on, then off.
+priv const BLINK: u64 = 600_000_000
+/// How often to look for a match or for Ctrl+C.
+priv const POLL: u64 = 10_000_000
+
+pub bundle Machine = { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Signals }
+
+pub linear struct Session {
+    pub film: Film,
+    pub recording: bool,
+    priv pty: pty.Pty,
+    priv watcher: std.sys.SignalWatcher,
+    priv term: vt.Terminal,
+    priv buf: std.bytes.Bytes,
+    priv events: Vec<vt.Event>,
+    priv interval: u64,
+    /// When the next frame is due, once the recording started.
+    priv next_frame: Option<u64>,
+    priv last_input: u64,
+    priv last_output: u64,
+    /// Counts palette changes.
+    priv colors: u32,
+    priv blink: bool,
+}
+
+pub fn Session.start(o: Options, env: Vec<(str, str)>, grid: Grid, m: CellMetrics) -> Session needs { Machine } fails { Fault } {
+    let shell = shell_named(o.shell) ?? fail Fault { msg: "invalid shell ${o.shell}" }
+    let options = pty.SpawnOptions.new(pty.WinSize {
+        rows: grid.rows.to_u16(), cols: grid.cols.to_u16(),
+        xpixel: (grid.cols * m.cell_w).to_u16(), ypixel: (grid.rows * m.cell_h).to_u16(),
+    })
+    options.env = .Overlay(env.clone())
+    let term = vt.Terminal.new(grid.rows.to_u64(), grid.cols.to_u64())
+    term.resize_with_pixels(
+        vt.GridSize { rows: grid.rows.to_u64(), cols: grid.cols.to_u64() },
+        .Some(vt.PixelSize { width: (grid.cols * m.cell_w).to_u32(), height: (grid.rows * m.cell_h).to_u32() }),
+    )
+    let palette = vt.Palette.default_dark()
+    palette.base_ansi = o.theme.ansi
+    palette.base_fg = o.theme.foreground
+    palette.base_bg = o.theme.background
+    palette.base_cursor = o.theme.cursor
+    term.set_palette(move palette)
+    // The cursor blinks unless a program asks for a steady one.
+    term.feed_str("\x1b[1 q")
+    let now = std.sys.Clock.now()
+    let p = try { pty.Pty.spawn(shell.program, shell.args, options)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Fault { msg: "could not find the shell ${shell.program}" },
+        _ => fail Fault { msg: "could not start the shell ${shell.program}" },
+    }
+    // Watched only now, so that the shell starts with signals as they were.
+    let watcher = try { std.sys.Signals.open([.Int, .Term])? } catch {
+        _ => {
+            let _ = pty.Pty.kill_and_close(move p)
+            fail Fault { msg: "could not watch for signals" }
+        },
+    }
+    Session {
+        film: Film.new(), recording: false, pty: move p, watcher: move watcher, term: move term,
+        buf: std.bytes.Bytes.new(), events: [], interval: NS_PER_SEC / o.framerate.to_u64(),
+        next_frame: .None, last_input: now, last_output: 0, colors: 0, blink: o.cursor_blink,
+    }
+}
+
+/// Stops the shell and returns the recording.
+pub fn Session.close(move s: Session) -> Film needs { Machine } {
+    let Session { film, pty: p, watcher, .. } = move s
+    let _ = pty.Pty.kill_and_close(move p)
+    try { std.sys.Signals.close(move watcher)? } catch { _ => {} }
+    film
+}
+
+/// Runs the terminal until the time `until`, recording what is due.
+pub fn Session.run(mut s: Session, until: u64) needs { Machine } fails { Fault } {
+    loop {
+        let now = std.sys.Clock.now()
+        while s.next_frame is .Some(due) && due <= now {
+            if s.recording {
+                let shot = s.expose(due)
+                s.film.timeline.push(shot)
+            }
+            s.next_frame = .Some(due + s.interval)
+        }
+        if (std.sys.Signals.try_recv(s.watcher) ?? .None).is_some() { fail Fault { msg: "interrupted" } }
+        if now >= until { return }
+        let wake = std.num.min(until, now + 5 * POLL)
+        if s.next_frame is .Some(due) { wake = std.num.min(wake, due) }
+        s.read(wake - now)
+    }
+}
+
+/// Waits up to `ns` for output and feeds it to the terminal.
+priv fn Session.read(mut s: Session, ns: u64) needs { Machine } {
+    if s.pty.is_eof() {
+        std.sys.Clock.sleep(std.time.nanos(ns))
+        return
+    }
+    s.buf.clear()
+    let n = s.pty.read_within(mut s.buf, std.time.nanos(ns)) ?? 0
+    if n == 0 { return }
+    s.last_output = std.sys.Clock.now()
+    s.term.feed(s.buf)
+    s.term.drain_events(mut s.events)
+    let events = std.mem.take(mut s.events)
+    for e in events {
+        match e {
+            .Reply(bytes) => s.send(bytes),
+            .PaletteChanged { .. } => { s.colors += 1 },
+            _ => {},
+        }
+    }
+}
+
+/// Sends bytes to the shell. If it is gone they go nowhere, as when typing into a dead terminal.
+priv fn Session.send(mut s: Session, bytes: [u8]) needs { Machine } {
+    try { s.pty.write_all(bytes)? } catch { _ => {} }
+}
+
+priv fn Session.expose(mut s: Session, now: u64) -> Shot {
+    let lit = !s.blink || !s.term.cursor().blink || now < s.last_input
+        || (now - s.last_input) / BLINK % 2 == 0
+    s.film.expose(s.term, s.colors, lit)
+}
+
+/// Waits for the prompt: some output, and then none for a while.
+pub fn Session.settle(mut s: Session) needs { Machine } fails { Fault } {
+    let deadline = std.sys.Clock.now() + START_TIMEOUT
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline || (s.last_output != 0 && now >= s.last_output + QUIET) { return }
+        s.run(now + POLL)?
+    }
+}
+
+/// Starts the clock of the recording.
+pub fn Session.roll(mut s: Session, recording: bool) needs { Machine } {
+    s.recording = recording
+    let now = std.sys.Clock.now()
+    s.last_input = now
+    s.next_frame = .Some(now + s.interval)
+}
+
+pub fn Session.wait(mut s: Session, ns: u64) needs { Machine } fails { Fault } {
+    s.run(std.sys.Clock.now() + ns)?
+}
+
+/// Takes the next frame for a screenshot, even while hidden.
+pub fn Session.snap(mut s: Session) -> Shot needs { Machine } fails { Fault } {
+    s.wait(s.interval)?
+    s.expose(std.sys.Clock.now())
+}
+
+priv fn Session.touched(mut s: Session) needs { Machine } {
+    s.last_input = std.sys.Clock.now()
+    s.term.scroll(.Bottom)
+}
+
+pub fn Session.press(mut s: Session, key: vt.KeyEvent) needs { Machine } {
+    s.touched()
+    s.send(s.term.encode_key(key, .Both))
+}
+
+/// Types a character. Those that are keys of their own are pressed instead.
+pub fn Session.type_char(mut s: Session, c: u32) needs { Machine } {
+    if special_key(c) is .Some(key) { s.press(plain_key(key)) } else {
+        s.touched()
+        s.send(char_text(c))
+    }
+}
+
+/// Moves the view by `lines`, up into the scrollback if positive.
+pub fn Session.scroll(mut s: Session, lines: i64) { s.term.scroll(.Delta(lines)) }
+
+priv fn trim_end(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == ' ' { end -= 1 }
+    text[0..end].clone()
+}
+
+/// The rows of the screen, without the spaces at their ends.
+pub fn Session.lines(s: Session) -> Vec<str> { [trim_end(s.term.row_text(r)) for r in 0..s.term.rows()] }
+
+pub fn Session.current_line(s: Session) -> str {
+    trim_end(s.term.row_text(std.num.min(s.term.cursor().row, s.term.rows() - 1)))
+}
+
+/// Waits until the current line or the screen matches.
+pub fn Session.wait_for(mut s: Session, pattern: str, screen: bool, timeout: u64) needs { Machine } fails { Fault } {
+    let matcher = compile_pattern(pattern) ?? fail Fault { msg: "invalid regular expression '$pattern'" }
+    let deadline = std.sys.Clock.now() + timeout
+    loop {
+        let text = if screen { std.text.join(s.lines(), "\n") } else { s.current_line() }
+        if matcher.is_match_bytes_at(text, 0) { return }
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            fail Fault { msg: "timeout waiting for \"${if screen { "Screen" } else { "Line" }}\" to match $pattern; last value was: $text" }
+        }
+        s.run(now + POLL)?
+    }
+}

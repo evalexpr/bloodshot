@@ -1,0 +1,110 @@
+/// Has FFmpeg make the videos and screenshots. The filters are those of `ffmpeg.go` and `video.go`
+/// of charmbracelet/vhs.
+namespace bloodshot
+
+/// What FFmpeg reads: the two layers and the pieces around them.
+pub struct Reel {
+    pub text: str,
+    pub cursor: str,
+    pub bar: str,
+    pub mask: str,
+    pub palette: str,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Medium { Palette, Gif, Mp4, Webm, Still }
+
+/// The FFmpeg arguments that make `target`.
+pub fn ffmpeg_args(o: Options, reel: Reel, medium: Medium, target: str) -> Vec<str> {
+    let s = o.style
+    let bg = hex_of(o.theme.background)
+    let (w, h) = s.term_size()
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    for layer in [reel.text.clone(), reel.cursor.clone()] {
+        if medium != .Still { args.append_move(["-r", "${o.framerate}", "-start_number", "1"]) }
+        args.append_move(["-i", layer.clone()])
+    }
+    let inputs: u64 = 2
+    let graph: Vec<str> = [
+        "[0][1]overlay=format=auto[merged]",
+        "[merged]scale=${w - 2 * s.padding}:${h - 2 * s.padding}:force_original_aspect_ratio=1[scaled]",
+    ]
+    let last = "scaled"
+    if medium != .Still {
+        graph.push("[scaled]fps=${o.framerate},setpts=PTS/${o.playback_speed}[speed]")
+        last = "speed"
+    }
+    let p = s.padding
+    graph.push("[$last]pad=$w:$h:(ow-iw)/2:(oh-ih)/2:$bg[padded]")
+    graph.push("[padded]fillborders=left=$p:right=$p:top=$p:bottom=$p:mode=fixed:color=$bg[filled]")
+    last = "filled"
+
+    let margin = inputs
+    if s.margin_fill != "" {
+        if s.margin_fill.starts_with("#") {
+            args.append_move(["-f", "lavfi", "-i", "color=${s.margin_fill}:s=${s.width}x${s.height}"])
+        } else {
+            args.append_move(["-loop", "1", "-i", s.margin_fill.clone()])
+        }
+        inputs += 1
+    }
+    if s.window_bar != "" {
+        args.append_move(["-i", reel.bar.clone()])
+        graph.push("[$inputs]loop=-1[loopbar]")
+        graph.push("[loopbar][$last]overlay=0:${s.window_bar_size}:format=auto[withbar]")
+        last = "withbar"
+        inputs += 1
+    }
+    if s.border_radius != 0 {
+        args.append_move(["-i", reel.mask.clone()])
+        graph.push("[$inputs]loop=-1[loopmask]")
+        graph.push("[$last][loopmask]alphamerge[rounded]")
+        last = "rounded"
+        inputs += 1
+    }
+    if s.margin_fill != "" {
+        graph.push("[$margin]scale=${s.width}:${s.height}[bg]")
+        graph.push("[bg][$last]overlay=(W-w)/2:(H-h)/2:shortest=1:format=auto[withbg]")
+        last = "withbg"
+    }
+    let codec: Vec<str> = []
+    match medium {
+        .Palette => {
+            graph.push("[$last]palettegen=max_colors=256[out]")
+            codec = ["-update", "1", "-frames:v", "1"]
+        },
+        .Gif => {
+            args.append_move(["-i", reel.palette.clone()])
+            // Terminals change little between frames, so only what did is mapped.
+            graph.push("[$last][$inputs]paletteuse=diff_mode=rectangle[out]")
+        },
+        .Still => {
+            graph.push("[$last]null[out]")
+            codec = ["-update", "1", "-frames:v", "1"]
+        },
+        .Mp4 | .Webm => {
+            // The encoders only take even sizes.
+            let edge = if s.margin > 0 && s.margin_fill.starts_with("#") { s.margin_fill.clone() } else { bg.clone() }
+            graph.push("[$last]pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:$edge[out]")
+            codec = if medium == .Mp4 {
+                ["-vcodec", "libx264", "-pix_fmt", "yuv420p", "-an", "-crf", "20", "-movflags", "+faststart"]
+            } else {
+                ["-pix_fmt", "yuv420p", "-an", "-crf", "30", "-b:v", "0"]
+            }
+        },
+    }
+    args.append_move(["-filter_complex", std.text.join(graph, ";"), "-map", "[out]"])
+    args.append_move(move codec)
+    args.push(target.clone())
+    args
+}
+
+pub fn run_ffmpeg(move args: Vec<str>) needs { std.sys.Process } fails { Fault } {
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = move args
+    try { let _ = std.sys.Process.run(cmd)? } catch {
+        std.sys.Nonzero { output } => fail Fault { msg: "ffmpeg failed: ${output.stderr.trim()}" },
+        std.sys.IoError { kind: .NotFound, .. } => fail Fault { msg: "ffmpeg is not installed. Install it from https://ffmpeg.org" },
+        _ => fail Fault { msg: "could not run ffmpeg" },
+    }
+}

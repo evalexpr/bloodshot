@@ -1,0 +1,98 @@
+/// The cases of `lexer_test.go` and `parser_test.go` of charmbracelet/vhs, and some more.
+namespace bloodshot
+
+priv fn listing(src: str) -> str needs { std.sys.Fs } {
+    let tape = parse_tape(src)
+    let lines = [std.text.join([c.kind.word(), c.options.clone(), c.args.clone()], "|") for c in tape.commands]
+    std.text.join(lines, "\n")
+}
+
+priv fn problems(src: str) -> str needs { std.sys.Fs } {
+    std.text.join(["${e.line}:${e.column} ${e.msg}" for e in parse_tape(src).errors], "\n")
+}
+
+priv fn literals(src: str) -> Vec<(Tok, str)> {
+    let lexer = Lexer.new(src)
+    let out: Vec<(Tok, str)> = []
+    loop {
+        let t = lexer.next()
+        if t.kind == .Eof { return out }
+        out.push((t.kind, t.literal.clone()))
+    }
+}
+
+test "tokens" {
+    assert literals("Wait+Screen@1m /foo\\/bar/") == [
+        (Tok.Wait, "Wait"), (Tok.Plus, "+"), (Tok.Text, "Screen"), (Tok.At, "@"), (Tok.Number, "1"),
+        (Tok.Minutes, "m"), (Tok.Regex, "foo\\/bar"),
+    ]
+    assert literals("/foo\\\\/ x") == [(Tok.Regex, "foo\\\\"), (Tok.Text, "x")]
+    assert literals("Ctrl+\\ Type@.1 'a \"b\"' # note") == [
+        (Tok.Ctrl, "Ctrl"), (Tok.Plus, "+"), (Tok.Backslash, "\\"), (Tok.Type, "Type"), (Tok.At, "@"),
+        (Tok.Number, ".1"), (Tok.Text, "a \"b\""), (Tok.Comment, " note"),
+    ]
+    assert literals("{ \"a\": 1 } examples/out.gif") == [(Tok.Json, "{ \"a\": 1 }"), (Tok.Text, "examples/out.gif")]
+}
+
+test "tokens know their place" {
+    let lexer = Lexer.new("Enter\n\n  \"open\nTab")
+    let places: Vec<(u64, u64)> = []
+    for _ in 0u64..3 {
+        let t = lexer.next()
+        places.push((t.line, t.column))
+    }
+    assert places == [(1u64, 1u64), (3u64, 3u64), (4u64, 1u64)]
+}
+
+test "commands" {
+    provide { std.sys.MemFs } {
+        assert listing("Set TypingSpeed 100ms\nSet WaitTimeout 1m\nSet WaitPattern /foo/") ==
+            "Set|TypingSpeed|100ms\nSet|WaitTimeout|1m\nSet|WaitPattern|foo"
+        assert listing("Type \"echo 'Hello, World!'\"\nType a b") == "Type||echo 'Hello, World!'\nType||a b"
+        assert listing("Backspace@0.1 5\nBackspace@.1 5\nBackspace@1 5\nBackspace@100ms 5\nUp@50ms") ==
+            "Backspace|0.1s|5\nBackspace|.1s|5\nBackspace|1s|5\nBackspace|100ms|5\nUp|50ms|1"
+        assert listing("Ctrl+C\nCtrl+Shift+Alt+C\nCtrl+Alt+Left\nAlt+.\nShift+Tab") ==
+            "Ctrl||C\nCtrl||Shift Alt C\nCtrl||Alt Left\nAlt||.\nShift||Tab"
+        assert listing("Sleep 100ms\nSleep 3\nWait\nWait+Screen\nWait@100ms /foobar/") ==
+            "Sleep||100ms\nSleep||3s\nWait||Line\nWait||Screen\nWait|100ms|Line foobar"
+        assert listing("Output a/b.gif\nOutput frames/\nSet LoopOffset 60.4%\nSet LoopOffset 20\nEnv A \"b c\"") ==
+            "Output|.gif|a/b.gif\nOutput|.png|frames/\nSet|LoopOffset|60.4%\nSet|LoopOffset|20%\nEnv|A|b c"
+        assert listing("# only a comment\nHide Show") == "Hide||\nShow||"
+    }
+}
+
+test "mistakes" {
+    provide { std.sys.MemFs } {
+        assert problems("\nType Enter\nType \"echo 'Hello, World!'\" Enter\nFoo\nSleep Bar") ==
+            "2:6 Type expects string\n4:1 Invalid command: Foo\n5:1 Expected time after Sleep\n5:7 Invalid command: Bar"
+        assert problems("Ctrl+Shift+C+Alt") != ""
+        assert problems("Ctrl+Shift+C+Alt+C") != ""
+        assert problems("Screenshot a.jpg") == "1:12 Expected file with .png extension"
+        assert problems("Output frames") == "1:8 Expected folder with trailing slash"
+        assert problems("Wait /(/") == "1:6 Invalid regular expression '('"
+        assert problems("Set MarginFill \"#12345\"") == "1:16 \"#12345\" is not a valid color."
+        assert problems("Set WindowBar Fancy") == "1:15 Fancy is not a valid bar style."
+        assert problems("Set CursorBlink maybe") == "1:17 expected boolean value."
+    }
+}
+
+test "sourced tapes" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("inner.tape", "Output other.gif\nType \"in\"")?
+        std.sys.write_text("loop.tape", "Source loop.tape")?
+        std.sys.write_text("empty.tape", "")?
+        assert listing("Source inner.tape\nEnter") == "Type||in\nEnter||1"
+        assert problems("Source loop.tape") != ""
+        assert problems("Source empty.tape") == "1:8 Source tape: empty.tape is empty"
+        assert problems("Source gone.tape") == "1:8 File gone.tape not found"
+        assert problems("Source notes.txt") == "1:8 Expected file with .tape extension"
+    }
+}
+
+test "durations" {
+    assert parse_duration("500ms") == .Some(500_000_000u64)
+    assert parse_duration(".5s") == .Some(500_000_000u64)
+    assert parse_duration("1.25s") == .Some(1_250_000_000u64)
+    assert parse_duration("2m") == .Some(120_000_000_000u64)
+    for bad in ["", "5", "s", "1.2.3s", "5x", "99999999999999s"] { assert parse_duration(bad).is_none() }
+}

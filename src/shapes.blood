@@ -1,0 +1,221 @@
+/// Box drawing characters, block elements and powerline symbols, drawn as shapes that fill the
+/// cell so that they join up whatever the font and line height. Follows `glyphs.go` of
+/// charmbracelet/vhs, which follows xterm.js.
+namespace bloodshot
+
+/// `code point|s(troke) or f(ill)|padding left|padding right|path`, with the padding in
+/// twenty-fourths of the font size.
+priv const POWERLINE: str = "
+e0b0|f|0|2|M0,0 L1,.5 L0,1
+e0b1|s|1|1|M-1,-.5 L1,.5 L-1,1.5
+e0b2|f|2|0|M1,0 L0,.5 L1,1
+e0b3|s|1|1|M2,-.5 L0,.5 L2,1.5
+e0b4|f|0|1|M0,0 L0,1 C0.552,1,1,0.776,1,.5 C1,0.224,0.552,0,0,0
+e0b5|s|0|1|M.2,1 C.422,1,.8,.826,.78,.5 C.8,.174,0.422,0,.2,0
+e0b6|f|1|0|M1,0 L1,1 C0.448,1,0,0.776,0,.5 C0,0.224,0.448,0,1,0
+e0b7|s|1|0|M.8,1 C0.578,1,0.2,.826,.22,.5 C0.2,0.174,0.578,0,0.8,0
+e0b8|f|0|0|M-.5,-.5 L1.5,1.5 L-.5,1.5
+e0b9|s|1|1|M-.5,-.5 L1.5,1.5
+e0ba|f|0|0|M1.5,-.5 L-.5,1.5 L1.5,1.5
+e0bb|s|1|1|M1.5,-.5 L-.5,1.5
+e0bc|f|0|0|M1.5,-.5 L-.5,1.5 L-.5,-.5
+e0bd|s|1|1|M1.5,-.5 L-.5,1.5
+e0be|f|0|0|M-.5,-.5 L1.5,1.5 L1.5,-.5
+e0bf|s|1|1|M-.5,-.5 L1.5,1.5
+"
+
+@derive(Copy)
+priv struct Point { x: f64, y: f64 }
+
+/// How path coordinates become pixels.
+@derive(Copy)
+priv struct Frame {
+    w: f64,
+    h: f64,
+    left: f64,
+    right: f64,
+    /// Moves the ends of lines to the middle of pixels, which keeps them crisp.
+    snap: bool,
+}
+
+priv fn snap_to_pixel(v: f64, size: f64) -> f64 {
+    let px = v * size
+    if px == 0.0 { return px }
+    std.num.min(std.num.max((px + 1.0).floor() - 0.5, 0.0), size)
+}
+
+priv fn Frame.x(f: Frame, v: f64) -> f64 {
+    if f.snap { snap_to_pixel(v, f.w) } else { v * (f.w - f.left - f.right) + f.left }
+}
+
+priv fn Frame.y(f: Frame, v: f64) -> f64 { if f.snap { snap_to_pixel(v, f.h) } else { v * f.h } }
+
+/// Evaluates a coordinate: a number, and an offset for double lines (`x`, `y`) or arcs (`Y`).
+priv fn coordinate(text: str, f: Frame) -> f64 {
+    let len = text.len()
+    let offset = 0.0
+    if len > 2 {
+        let of_height = 0.15 / f.h * f.w
+        offset = match text.byte(len - 1) {
+            'x' => 0.15,
+            'y' => of_height,
+            'Y' => of_height / 0.15 * 0.5,
+            _ => 0.0,
+        }
+        if text.byte(len - 2) == '-' { offset = -offset }
+    }
+    let number = if offset == 0.0 { text.clone() } else { text[0..len - 2].clone() }
+    (std.num.parse_f64(number) ?? 0.0) + offset
+}
+
+/// Turns moves, lines and cubic curves into lines that join points.
+priv fn parse_path(path: str, f: Frame) -> Vec<Vec<Point>> {
+    let paths: Vec<Vec<Point>> = []
+    for step in path.split(" ") {
+        let numbers = step[1..].clone()
+        let values = [coordinate(v, f) for v in numbers.split(",")]
+        let points = [Point { x: f.x(values[2 * i]), y: f.y(values[2 * i + 1]) } for i in 0..values.len() / 2]
+        if step.byte(0) == 'M' {
+            paths.push(move points)
+            continue
+        }
+        let last = paths.len() - 1
+        if step.byte(0) == 'L' {
+            paths[last].push(points[0])
+            continue
+        }
+        let from = paths[last][paths[last].len() - 1]
+        for i in 1u64..17 {
+            let t = i.to_f64() / 16.0
+            let u = 1.0 - t
+            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+            paths[last].push(Point {
+                x: a * from.x + b * points[0].x + c * points[1].x + d * points[2].x,
+                y: a * from.y + b * points[0].y + c * points[1].y + d * points[2].y,
+            })
+        }
+    }
+    paths
+}
+
+/// Strokes lines, with square ends where they join and flat ones where they stop.
+priv fn stroke_paths(c: u64, paths: Vec<Vec<Point>>, width: f64) needs { Native } {
+    for points in paths {
+        for i in 1..points.len() {
+            let (a, b) = (points[i - 1], points[i])
+            let len = ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).sqrt()
+            if len == 0.0 { continue }
+            let ux = (b.x - a.x) / len * width / 2.0
+            let uy = (b.y - a.y) / len * width / 2.0
+            if i > 1 { a = Point { x: a.x - ux, y: a.y - uy } }
+            if i + 1 < points.len() { b = Point { x: b.x + ux, y: b.y + uy } }
+            Native.move_to(c, a.x - uy, a.y + ux)
+            Native.line_to(c, b.x - uy, b.y + ux)
+            Native.line_to(c, b.x + uy, b.y - ux)
+            Native.line_to(c, a.x + uy, a.y - ux)
+            Native.close_path(c)
+        }
+    }
+    Native.fill(c)
+}
+
+priv fn fill_paths(c: u64, paths: Vec<Vec<Point>>) needs { Native } {
+    for points in paths {
+        Native.move_to(c, points[0].x, points[0].y)
+        for p in points[1..] { Native.line_to(c, p.x, p.y) }
+        Native.close_path(c)
+    }
+    Native.fill(c)
+}
+
+/// The fields of the line of `table` that starts with `key`.
+priv fn table_row(table: str, key: str) -> Option<Vec<str>> {
+    let start = "$key|"
+    for line in table.lines() { if line.starts_with(start) { return .Some(line.split("|")) } }
+    .None
+}
+
+priv fn cell_glyph(m: CellMetrics, move pixels: Vec<u8>) -> Glyph {
+    Glyph { x: 0, y: 0, w: m.cell_w, h: m.cell_h, color: false, pixels: move pixels }
+}
+
+/// Drops the padding at the end of each row.
+priv fn packed(raw: Vec<u8>, stride: i64, m: CellMetrics) -> Glyph {
+    let pixels: Vec<u8> = Vec.with_capacity((m.cell_w * m.cell_h).to_u64())
+    for row in 0..m.cell_h {
+        for col in 0..m.cell_w { pixels.push(raw[(row * stride + col).to_u64()]) }
+    }
+    cell_glyph(m, move pixels)
+}
+
+/// Eighths of the cell, rounded to whole pixels so that neighbors meet without a seam.
+priv fn eighths(n: i64, size: i64) -> i64 { (size * n + 4) / 8 }
+
+priv fn block_glyph(rects: str, m: CellMetrics) -> Glyph {
+    let pixels: Vec<u8> = Vec.filled((m.cell_w * m.cell_h).to_u64(), 0)
+    for rect in rects.split(" ") {
+        let r = [std.num.parse_i64(v) ?? 0 for v in rect.split(",")]
+        for y in eighths(r[1], m.cell_h)..eighths(r[1] + r[3], m.cell_h) {
+            for x in eighths(r[0], m.cell_w)..eighths(r[0] + r[2], m.cell_w) {
+                pixels[(y * m.cell_w + x).to_u64()] = 255
+            }
+        }
+    }
+    cell_glyph(m, move pixels)
+}
+
+/// Fills the cell with a repeated pattern of 4 rows, whose bits are its columns.
+priv fn shade_glyph(rows: [u8; 4], columns: i64, m: CellMetrics) -> Glyph {
+    let pixels: Vec<u8> = Vec.with_capacity((m.cell_w * m.cell_h).to_u64())
+    for y in 0..m.cell_h {
+        for x in 0..m.cell_w {
+            let bit = (rows[(y % 4).to_u64()] >> (x % columns).to_u8()) & 1
+            pixels.push(if bit == 1 { 255 } else { 0 })
+        }
+    }
+    cell_glyph(m, move pixels)
+}
+
+/// The shape of a character that is drawn without a font, if it is one.
+pub fn shape_glyph(cluster: str, m: CellMetrics) -> Option<Glyph> needs { Native } {
+    // All are in U+2500 to U+259F, U+E0B0 to U+E0BF and U+1FB70 to U+1FB97.
+    if cluster.len() < 3 || cluster.len() > 4 { return .None }
+    let first = std.text.decode_char(cluster, 0)
+    if first.len != cluster.len() { return .None }
+    let code = first.c
+    match code {
+        0x2591 => return .Some(shade_glyph([0b0001, 0, 0b0100, 0], 4, m)),
+        0x2592 => return .Some(shade_glyph([0b01, 0, 0b10, 0], 2, m)),
+        0x2593 => return .Some(shade_glyph([0b10, 0b11, 0b01, 0b11], 2, m)),
+        _ => {},
+    }
+    let frame = Frame { w: m.cell_w.to_f64(), h: m.cell_h.to_f64(), left: 0.0, right: 0.0, snap: true }
+    if code >= 0x2500 && code < 0x2580 {
+        let row = table_row(BOX_STROKES, cluster) ?? return .None
+        let (raw, stride) = draw_native(m.cell_w, m.cell_h, false, { c =>
+            for i in 0..row.len() / 2 {
+                let weight = std.num.parse_f64(row[2 * i + 1]) ?? 1.0
+                stroke_paths(c, parse_path(row[2 * i + 2], frame), weight)
+            }
+        })
+        return .Some(packed(raw, stride, m))
+    }
+    if code >= 0xe0b0 && code < 0xe0c0 {
+        let digit = "0123456789abcdef".byte((code - 0xe0b0).to_u64())
+        let row = table_row(POWERLINE, "e0b${char_text(digit.to_u32())}") ?? return .None
+        let unit = m.font_size.to_f64() / 12.0
+        frame.snap = false
+        frame.left = (std.num.parse_f64(row[2]) ?? 0.0) * unit / 2.0
+        frame.right = (std.num.parse_f64(row[3]) ?? 0.0) * unit / 2.0
+        let paths = parse_path(row[4], frame)
+        let (raw, stride) = draw_native(m.cell_w, m.cell_h, false, { c =>
+            if row[1] == "s" { stroke_paths(c, paths, unit) } else { fill_paths(c, paths) }
+        })
+        return .Some(packed(raw, stride, m))
+    }
+    if (code >= 0x2580 && code < 0x25a0) || (code >= 0x1fb70 && code < 0x1fb98) {
+        let row = table_row(BLOCK_RECTS, cluster) ?? return .None
+        return .Some(block_glyph(row[1], m))
+    }
+    .None
+}

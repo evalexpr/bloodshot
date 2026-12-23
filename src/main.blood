@@ -1,0 +1,197 @@
+/// `shot`, the command line of Bloodshot.
+namespace bloodshot
+
+priv const VERSION: str = "0.1.0"
+
+priv const USAGE: str = """
+Bloodshot records terminal sessions written as VHS tapes.
+
+Usage:
+  shot <file>             run a tape and make its outputs
+  shot < <file>           the same, from standard input
+  shot new <name>         create a tape to start from
+  shot validate <file>... check tapes without running them
+  shot themes             list the themes
+
+Options:
+  -o, --output <file>     write this .gif, .mp4 or .webm instead of the tape's (repeatable)
+  -q, --quiet             print errors only
+  -h, --help              show this help
+  -v, --version           show the version
+"""
+
+priv const NEW_TAPE: str = r#"# Run this tape with `shot NAME.tape`.
+#
+# Output <path>            a .gif, .mp4 or .webm file, a directory/ of frames, or a .txt of the screen
+# Require <program>        stop unless the program is installed
+# Set <setting> <value>    FontSize, FontFamily, Width, Height, Theme, Padding, Margin, MarginFill,
+#                          WindowBar, BorderRadius, Framerate, PlaybackSpeed, TypingSpeed, Shell...
+# Type[@<time>] "<text>"   type text
+# Sleep <time>             wait, as in 500ms or 2s
+# Wait[+Screen] /<regex>/  wait for text to show
+# Enter, Tab, Up, Down, Left, Right, Backspace, Escape, Space, Ctrl+<key>, Alt+<key> [count]
+# Hide, Show               stop and resume recording
+# Screenshot <path.png>    save the screen as an image
+
+Output NAME.gif
+
+Require echo
+
+Set Shell "bash"
+Set FontSize 32
+Set Width 1200
+Set Height 600
+
+Type "echo 'Welcome to Bloodshot!'" Sleep 500ms Enter
+
+Sleep 5s
+"#
+
+priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn print_errors(src: str, errors: Vec<ParseError>, log: Log) needs { std.sys.Stdio } {
+    let lines = src.split("\n")
+    for e in errors {
+        let number = "${e.line}"
+        while number.len() < 3 { number = " $number" }
+        let text = if e.line > 0 && e.line <= lines.len() { lines[e.line - 1].clone() } else { "" }
+        let marks = ""
+        for _ in 0..e.column + 5 { marks.push(" ") }
+        let carets = ""
+        for _ in 0..std.num.max(1u64, e.literal.len()) { carets.push("^") }
+        complain("${log.paint("90", "$number │ ")}$text")
+        complain("$marks${log.paint("31", carets)} ${e.msg}\n")
+    }
+}
+
+priv fn read_tape(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if path != "-" {
+        let file = if path.ends_with(".tape") { path.clone() } else { "$path.tape" }
+        return try { std.sys.Fs.read_text(file)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => fail Fault { msg: "$file does not exist" },
+            _ => fail Fault { msg: "could not read $file" },
+        }
+    }
+    let bytes = try { std.sys.Stdio.read_all_bytes(16 << 20)? } catch {
+        _ => fail Fault { msg: "could not read the standard input" },
+    }
+    bytes.to_str() ?? fail Fault { msg: "the tape is not UTF-8 text" }
+}
+
+priv fn run_tape(path: str, outputs: Vec<str>, quiet: bool) needs { Studio } fails { Fault } {
+    let src = read_tape(path)?
+    if src == "" { fail Fault { msg: "no input provided" } }
+    for output in outputs {
+        if !(extension_of(output) is ".gif" | ".webm" | ".mp4") {
+            fail Fault { msg: "unsupported output \"$output\": -o takes .gif, .webm and .mp4 files" }
+        }
+    }
+    let plain = std.sys.Env.var_non_empty("NO_COLOR").is_some()
+    let log = Log { quiet, color: !plain && std.sys.Stdio.is_tty(1) }
+    let tape = parse_tape(src)
+    if !tape.errors.is_empty() {
+        print_errors(src, tape.errors, Log { quiet, color: !plain && std.sys.Stdio.is_tty(2) })
+        fail Fault { msg: "the tape has ${tape.errors.len()} error(s)" }
+    }
+    if tape.commands.is_empty() { fail Fault { msg: "the tape has no commands" } }
+    if path != "-" { log.line(log.paint("90", "File: $path")) }
+    play(tape.commands, outputs, log)?
+}
+
+priv fn validate(paths: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if paths.is_empty() { fail Fault { msg: "validate needs a file" } }
+    let bad: u64 = 0
+    for path in paths {
+        let src = try { std.sys.Fs.read_text(path)? } catch {
+            _ => {
+                complain("could not read $path")
+                bad += 1
+                continue
+            },
+        }
+        let tape = parse_tape(src)
+        if tape.errors.is_empty() { continue }
+        complain("$path\n")
+        print_errors(src, tape.errors, Log { quiet: false, color: std.sys.Stdio.is_tty(2) })
+        bad += 1
+    }
+    if bad > 0 { fail Fault { msg: "$bad invalid tape(s)" } }
+}
+
+priv fn new_tape(paths: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if paths.len() != 1 { fail Fault { msg: "new needs one name" } }
+    let name = if paths[0].ends_with(".tape") { paths[0][0..paths[0].len() - 5].clone() } else { paths[0].clone() }
+    let file = "$name.tape"
+    if std.sys.Fs.exists(file) ?? false { fail Fault { msg: "$file already exists" } }
+    write_file(file, NEW_TAPE.replace("NAME", name))?
+    complain("Created $file")
+}
+
+priv fn run(args: Vec<str>) needs { Studio } fails { Fault } {
+    let outputs: Vec<str> = []
+    let words: Vec<str> = []
+    let quiet = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        let value: Option<str> = .None
+        if arg.starts_with("--output=") {
+            value = .Some(arg[9..].clone())
+        } else if arg is "-o" | "--output" {
+            if i >= args.len() { fail Fault { msg: "$arg needs a file" } }
+            value = .Some(args[i].clone())
+            i += 1
+        }
+        if value is .Some(list) {
+            for path in list.split(",") { outputs.push(path.clone()) }
+            continue
+        }
+        match arg {
+            "-q" | "--quiet" => { quiet = true },
+            "-h" | "--help" => {
+                Log { quiet: false, color: false }.line(USAGE.trim())
+                return
+            },
+            "-v" | "--version" => {
+                Log { quiet: false, color: false }.line("shot $VERSION")
+                return
+            },
+            _ => {
+                if arg.len() > 1 && arg.starts_with("-") { fail Fault { msg: "unknown option $arg; see shot --help" } }
+                words.push(arg.clone())
+            },
+        }
+    }
+    if words.is_empty() {
+        if std.sys.Stdio.is_tty(0) {
+            Log { quiet: false, color: false }.line(USAGE.trim())
+            return
+        }
+        words.push("-")
+    }
+    let rest = [w.clone() for w in words[1..]]
+    match words[0] {
+        "themes" => { for name in theme_names() { Log { quiet: false, color: false }.line(name) } },
+        "validate" => validate(rest)?,
+        "new" => new_tape(rest)?,
+        "record" | "serve" | "publish" | "man" => fail Fault { msg: "shot has no ${words[0]} command; see the README" },
+        _ => {
+            if !rest.is_empty() { fail Fault { msg: "shot runs one tape at a time" } }
+            run_tape(words[0], outputs, quiet)?
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks, Native } {
+        let args = std.os.args()
+        try {
+            run(args)?
+            0
+        } catch { Fault { msg } => {
+            complain("shot: $msg")
+            1
+        } }
+    }
+}

@@ -1,0 +1,210 @@
+/// What a frame shows, resolved to colors, and the pool that keeps each distinct screen once.
+/// A recording is mostly repeats, so the timeline is a list of pairs of indices.
+namespace bloodshot
+
+pub const LOOK_BOLD: u16 = 1
+pub const LOOK_ITALIC: u16 = 2
+pub const LOOK_CONCEAL: u16 = 4
+pub const LOOK_STRIKE: u16 = 8
+pub const LOOK_OVERLINE: u16 = 16
+pub const LOOK_LINK: u16 = 32
+
+/// A cell as drawn. `cluster` indexes `Film.clusters`; 0 draws no character.
+@derive(Copy, Eq, Hash, Show)
+pub struct Ink {
+    pub col: u16,
+    pub span: u8,
+    pub cluster: u32,
+    pub look: u16,
+    pub underline: vt.Underline,
+    pub fg: vt.Rgb,
+    pub bg: vt.Rgb,
+    pub ul: vt.Rgb,
+}
+
+/// The text layer: rows of `Film.rows`.
+@derive(Eq, Hash, Show)
+pub struct Sheet {
+    pub bg: vt.Rgb,
+    pub rows: Vec<u32>,
+}
+
+/// The cursor layer.
+@derive(Copy, Eq, Hash, Show)
+pub struct Caret {
+    pub visible: bool,
+    pub row: u16,
+    pub col: u16,
+    pub span: u8,
+    pub shape: vt.CursorShape,
+    /// The character under a block cursor.
+    pub cluster: u32,
+    pub look: u16,
+}
+
+pub const NO_CARET: Caret = Caret {
+    visible: false, row: 0, col: 0, span: 1, shape: .Block, cluster: 0, look: 0,
+}
+
+/// A frame: the indices of its sheet and caret.
+@derive(Copy, Eq, Show)
+pub struct Shot { pub sheet: u32, pub caret: u32 }
+
+/// Identifies the content of a terminal row under one set of colors.
+@derive(Copy, Eq, Hash)
+priv struct RowStamp { id: u64, gen: u32, colors: u32 }
+
+pub struct Film {
+    pub clusters: Vec<str>,
+    pub rows: Vec<Vec<Ink>>,
+    pub sheets: Vec<Sheet>,
+    pub carets: Vec<Caret>,
+    pub timeline: Vec<Shot>,
+    priv cluster_ids: Map<str, u32>,
+    priv row_ids: Map<Vec<Ink>, u32>,
+    priv stamps: Map<RowStamp, u32>,
+    priv sheet_ids: Map<Sheet, u32>,
+    priv caret_ids: Map<Caret, u32>,
+}
+
+pub fn Film.new() -> Film {
+    Film {
+        clusters: [""], rows: [], sheets: [], carets: [], timeline: [],
+        cluster_ids: Map.new(), row_ids: Map.new(), stamps: Map.new(),
+        sheet_ids: Map.new(), caret_ids: Map.new(),
+    }
+}
+
+priv fn Film.cluster(mut f: Film, text: str) -> u32 {
+    if text == "" || text == " " { return 0 }
+    if f.cluster_ids.lookup(text) is .Some(id) { return id }
+    let id = f.clusters.len().to_u32()
+    f.clusters.push(text.clone())
+    f.cluster_ids.insert(text.clone(), id)
+    id
+}
+
+priv fn mix(a: vt.Rgb, b: vt.Rgb) -> vt.Rgb {
+    let half = 2u32
+    vt.Rgb.new(
+        ((a.r.to_u32() + b.r.to_u32()) / half).to_u8(),
+        ((a.g.to_u32() + b.g.to_u32()) / half).to_u8(),
+        ((a.b.to_u32() + b.b.to_u32()) / half).to_u8(),
+    )
+}
+
+priv fn resolve(t: vt.Terminal, c: vt.Color, def: vt.Rgb, bold: bool) -> vt.Rgb {
+    match c {
+        .Default => def,
+        .Rgb { r, g, b } => vt.Rgb.new(r, g, b),
+        // Like xterm.js, bold brightens the first eight colors.
+        .Indexed(i) => t.palette_color(.Palette(if bold && i < 8 { i + 8 } else { i })),
+    }
+}
+
+priv fn cell_text(t: vt.Terminal, c: vt.Cell, row: u64, col: u64) -> str {
+    match c.content() {
+        .Scalar(cp) => char_text(cp),
+        .Grapheme(_) => t.grapheme_at(row, col),
+        _ => "",
+    }
+}
+
+priv fn look_of(style: vt.Style) -> u16 {
+    let look: u16 = 0
+    if style.has_attr(vt.ATTR_BOLD) { look |= LOOK_BOLD }
+    if style.has_attr(vt.ATTR_ITALIC) { look |= LOOK_ITALIC }
+    if style.has_attr(vt.ATTR_HIDDEN) { look |= LOOK_CONCEAL }
+    if style.has_attr(vt.ATTR_STRIKE) { look |= LOOK_STRIKE }
+    if style.has_attr(vt.ATTR_OVERLINE) { look |= LOOK_OVERLINE }
+    look
+}
+
+/// Reads a row, leaving out cells that only show the background.
+priv fn Film.read_row(mut f: Film, t: vt.Terminal, row: u64, fg0: vt.Rgb, bg0: vt.Rgb) -> Vec<Ink> {
+    let out: Vec<Ink> = []
+    for col in 0..t.cols() {
+        let c = t.cell(row, col)
+        if c.width() is .WideTail | .WideHead { continue }
+        if c.raw() == 0 { continue }
+        let style = t.style_at(row, col)
+        let bold = style.has_attr(vt.ATTR_BOLD)
+        let fg = resolve(t, style.fg(), fg0, bold)
+        let bg = resolve(t, style.bg(), bg0, false)
+        if style.has_attr(vt.ATTR_REVERSE) {
+            let swap = fg
+            fg = bg
+            bg = swap
+        }
+        if style.has_attr(vt.ATTR_DIM) { fg = mix(fg, bg) }
+        let look = look_of(style)
+        if c.has_hyperlink() { look |= LOOK_LINK }
+        let ink = Ink {
+            col: col.to_u16(),
+            span: if c.width() is .Wide { 2 } else { 1 },
+            cluster: f.cluster(cell_text(t, c, row, col)),
+            look,
+            underline: style.underline(),
+            fg, bg,
+            ul: if style.underline_color() is .Default { fg } else { resolve(t, style.underline_color(), fg0, false) },
+        }
+        let lines = LOOK_STRIKE | LOOK_OVERLINE | LOOK_LINK
+        if ink.cluster == 0 && bg == bg0 && ink.underline == .None && (look & lines) == 0 { continue }
+        out.push(ink)
+    }
+    out
+}
+
+priv fn Film.row(mut f: Film, t: vt.Terminal, row: u64, colors: u32, fg0: vt.Rgb, bg0: vt.Rgb) -> u32 {
+    let key = t.row_key(row)
+    let stamp = RowStamp { id: key.id.raw(), gen: key.gen.raw(), colors }
+    if f.stamps.lookup(stamp) is .Some(id) { return id }
+    let inks = f.read_row(t, row, fg0, bg0)
+    let id = f.row_ids.lookup(inks) ?? f.rows.len().to_u32()
+    if id.to_u64() == f.rows.len() {
+        f.rows.push(inks.clone())
+        f.row_ids.insert(move inks, id)
+    }
+    f.stamps.insert(stamp, id)
+    id
+}
+
+/// Takes the terminal's screen. `colors` changes whenever its palette does, and `lit` is false
+/// while the cursor blinks off.
+pub fn Film.expose(mut f: Film, t: vt.Terminal, colors: u32, lit: bool) -> Shot {
+    let fg0 = t.palette_color(.Foreground)
+    let bg0 = t.palette_color(.Background)
+    let sheet = Sheet { bg: bg0, rows: [f.row(t, r, colors, fg0, bg0) for r in 0..t.rows()] }
+    let sheet_id = f.sheet_ids.lookup(sheet) ?? f.sheets.len().to_u32()
+    if sheet_id.to_u64() == f.sheets.len() {
+        f.sheets.push(sheet.clone())
+        f.sheet_ids.insert(move sheet, sheet_id)
+    }
+    let caret = f.caret(t, lit)
+    let caret_id = f.caret_ids.lookup(caret) ?? f.carets.len().to_u32()
+    if caret_id.to_u64() == f.carets.len() {
+        f.carets.push(caret)
+        f.caret_ids.insert(caret, caret_id)
+    }
+    Shot { sheet: sheet_id, caret: caret_id }
+}
+
+priv fn Film.caret(mut f: Film, t: vt.Terminal, lit: bool) -> Caret {
+    if !lit || !t.modes().cursor_visible || t.viewport_offset() > 0 { return NO_CARET }
+    let cursor = t.cursor()
+    if !cursor.visible { return NO_CARET }
+    let row = std.num.min(cursor.row, t.rows() - 1)
+    let col = std.num.min(cursor.col, t.cols() - 1)
+    let c = t.cell(row, col)
+    let caret = Caret {
+        visible: true, row: row.to_u16(), col: col.to_u16(),
+        span: if c.width() is .Wide { 2 } else { 1 },
+        ..NO_CARET
+    }
+    caret.shape = cursor.shape
+    if cursor.shape == .Block {
+        caret.cluster = f.cluster(cell_text(t, c, row, col))
+        caret.look = look_of(t.style_at(row, col)) & (LOOK_BOLD | LOOK_ITALIC)
+    }
+    caret
+}

@@ -1,0 +1,157 @@
+/// Terminal themes, by name or as xterm.js theme JSON. Follows `themes.go` of charmbracelet/vhs.
+namespace bloodshot
+
+@derive(Copy, Eq, Show)
+pub struct Theme {
+    pub ansi: [vt.Rgb; 16],
+    pub background: vt.Rgb,
+    pub foreground: vt.Rgb,
+    pub cursor: vt.Rgb,
+    /// The color of the character under a block cursor.
+    pub accent: vt.Rgb,
+}
+
+@derive(Eq, Show)
+pub struct ThemeError { pub msg: str }
+
+pub fn rgb(hex: u32) -> vt.Rgb {
+    vt.Rgb.new(((hex >> 16) & 0xff).to_u8(), ((hex >> 8) & 0xff).to_u8(), (hex & 0xff).to_u8())
+}
+
+pub fn default_theme() -> Theme {
+    Theme {
+        ansi: [
+            rgb(0x282a2e), rgb(0xd74e6f), rgb(0x31bb71), rgb(0xd3e561),
+            rgb(0x8056ff), rgb(0xed61d7), rgb(0x04d7d7), rgb(0xbfbfbf),
+            rgb(0x4d4d4d), rgb(0xfe5f86), rgb(0x00d787), rgb(0xebff71),
+            rgb(0x9b79ff), rgb(0xff7aea), rgb(0x00fefe), rgb(0xe6e6e6),
+        ],
+        background: rgb(0x171717),
+        foreground: rgb(0xdddddd),
+        cursor: rgb(0xdddddd),
+        accent: rgb(0x171717),
+    }
+}
+
+/// What xterm.js uses for the ANSI colors a theme leaves out.
+priv const XTERM_ANSI: [u32; 16] = [
+    0x2e3436, 0xcc0000, 0x4e9a06, 0xc4a000, 0x3465a4, 0x75507b, 0x06989a, 0xd3d7cf,
+    0x555753, 0xef2929, 0x8ae234, 0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec,
+]
+
+priv const ANSI_KEYS: [str; 16] = [
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    "brightBlack", "brightRed", "brightGreen", "brightYellow",
+    "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
+]
+
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if is_digit(c) { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}
+
+/// Parses `#rrggbb`, `rrggbb`, `#rgb` and `rgb`.
+pub fn parse_hex(text: str) -> Option<vt.Rgb> {
+    let trimmed = text.trim()
+    let digits: view str = if trimmed.starts_with("#") { trimmed[1..] } else { trimmed[0..] }
+    if digits.len() != 6 && digits.len() != 3 { return .None }
+    let value: u32 = 0
+    for i in 0..digits.len() {
+        let .Some(d) = hex_digit(digits.byte(i)) else { return .None }
+        value = value * 16 + d
+        if digits.len() == 3 { value = value * 16 + d }
+    }
+    .Some(rgb(value))
+}
+
+pub fn hex_of(c: vt.Rgb) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    out.push_byte('#')
+    for v in [c.r, c.g, c.b] {
+        out.push_byte(digits.byte((v / 16).to_u64()))
+        out.push_byte(digits.byte((v % 16).to_u64()))
+    }
+    out.to_str() ?? "#000000"
+}
+
+priv fn theme_entry(line: str) -> Option<(str, Theme)> {
+    let bar = line.find("|") ?? return .None
+    let hex: view str = line[bar + 1..]
+    if hex.len() != 19 * 6 { return .None }
+    let theme = Theme { accent: rgb(0), ..default_theme() }
+    for i in 0u64..19 {
+        let c = parse_hex(hex[i * 6..i * 6 + 6]) ?? rgb(0)
+        match i {
+            16 => { theme.background = c },
+            17 => { theme.foreground = c },
+            18 => { theme.cursor = c },
+            _ => { theme.ansi[i] = c },
+        }
+    }
+    .Some((line[0..bar].clone(), theme))
+}
+
+priv fn lower(text: str) -> str { std.text.lower(text) }
+
+/// The names of the built-in themes, ignoring case in their order.
+pub fn theme_names() -> Vec<str> {
+    let names: Vec<(str, str)> = []
+    for line in PALETTES.lines() {
+        let bar = line.find("|") ?? continue
+        let name = line[0..bar].clone()
+        names.push((lower(name), name.clone()))
+    }
+    names.sort_by({ a, b => a.0.cmp(b.0) })
+    [n.1.clone() for n in names]
+}
+
+priv fn edit_distance(a: str, b: str) -> u64 {
+    let x = [c for c in a.chars()]
+    let y = [c for c in b.chars()]
+    let row = [j for j in 0..y.len() + 1]
+    for i in 0..x.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..y.len() {
+            let cost: u64 = if x[i] == y[j] { 0 } else { 1 }
+            let best = std.num.min(std.num.min(row[j], row[j + 1]) + 1, diagonal + cost)
+            diagonal = row[j + 1]
+            row[j + 1] = best
+        }
+    }
+    row[y.len()]
+}
+
+priv fn json_color(doc: std.json.Value, key: str, def: vt.Rgb) -> vt.Rgb {
+    if doc.get_view(key) is .Some(v) && v.as_str_view() is .Some(s) { parse_hex(s) ?? def } else { def }
+}
+
+priv fn json_theme(text: str) -> Theme fails { ThemeError } {
+    let doc = try { std.json.Value.parse(text)? } catch {
+        _ => fail ThemeError { msg: "invalid `Set Theme \"$text\"`: not a JSON theme" },
+    }
+    let theme = default_theme()
+    for i in 0u64..16 { theme.ansi[i] = json_color(doc, ANSI_KEYS[i], rgb(XTERM_ANSI[i])) }
+    theme.background = json_color(doc, "background", rgb(0))
+    theme.foreground = json_color(doc, "foreground", rgb(0xffffff))
+    theme.cursor = json_color(doc, "cursor", rgb(0xffffff))
+    theme.accent = json_color(doc, "cursorAccent", rgb(0))
+    theme
+}
+
+/// The theme a `Set Theme` names or spells out; an empty one is the default.
+pub fn find_theme(spec: str) -> Theme fails { ThemeError } {
+    if spec.trim().is_empty() { return default_theme() }
+    if spec.starts_with("{") { return json_theme(spec)? }
+    for line in PALETTES.lines() {
+        if theme_entry(line) is .Some(entry) && entry.0 == spec { return entry.1 }
+    }
+    let wanted = lower(spec)
+    let near = [n.clone() for n in theme_names()
+        if edit_distance(wanted, lower(n)) <= 2 || wanted.starts_with(lower(n))]
+    if near.is_empty() { fail ThemeError { msg: "invalid `Set Theme \"$spec\"`: theme does not exist" } }
+    fail ThemeError { msg: "invalid `Set Theme \"$spec\"`: did you mean \"${std.text.join(near, ", ")}\"" }
+}

@@ -1,0 +1,345 @@
+/// Finds fonts and draws grapheme clusters with them. Pango chooses the font of each cluster and
+/// shapes it, Cairo fills its outlines.
+///
+/// Cell metrics follow `render.go` and `fonts.go` of charmbracelet/vhs, which follow what Chrome
+/// and xterm.js measured, so a tape gets the same grid.
+namespace bloodshot
+
+/// A drawn cluster and where its top-left goes in its cell. `color` images hold premultiplied
+/// RGBA, others the coverage of each pixel.
+pub struct Glyph {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+    pub color: bool,
+    pub pixels: Vec<u8>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct CellMetrics {
+    pub cell_w: i64,
+    pub cell_h: i64,
+    /// Where characters start in the cell.
+    pub glyph_x: i64,
+    pub baseline: i64,
+    /// Where the line starts, below the spacing `LineHeight` adds.
+    pub char_top: i64,
+    pub strike_y: i64,
+    /// The thickness of lines.
+    pub line_w: i64,
+    pub font_size: i64,
+}
+
+pub struct Fonts {
+    pub metrics: CellMetrics,
+    /// The family letters are drawn with.
+    pub family: str,
+    priv size: f64,
+    priv context: u64,
+    priv layout: u64,
+    /// Font descriptions by style: bold is 1 and italic 2, as in `LOOK_BOLD` and `LOOK_ITALIC`.
+    priv descs: [u64; 4],
+    priv emoji_desc: u64,
+    priv fake_bold: [bool; 4],
+    priv gamma: Vec<u8>,
+}
+
+priv const PANGO_SCALE: f64 = 1024.0
+priv const FORMAT_ARGB32: i32 = 0
+priv const FORMAT_A8: i32 = 2
+priv const ANTIALIAS_BEST: i32 = 6
+priv const WEIGHT_NORMAL: i32 = 400
+priv const WEIGHT_BOLD: i32 = 700
+priv const STYLE_ITALIC: i32 = 2
+priv const TAG_X_HEIGHT: u32 = 0x78686774
+
+/// Emoji are drawn from images, shrunk from this size.
+priv const EMOJI_SIZE: f64 = 128.0
+
+/// What the generic monospace family stands for, in order of preference.
+priv const MONOSPACE: [str; 10] = [
+    "Menlo", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono",
+    "Inconsolata", "Andale Mono", "Consolas", "Courier New", "Monospace",
+]
+
+/// Fonts for symbols the chosen ones lack.
+priv const SYMBOLS: [str; 3] = ["Apple Symbols", "Symbols Nerd Font Mono", "Symbols Nerd Font"]
+
+priv fn c_string(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out.push_byte(0)
+    out
+}
+
+priv fn string_at(address: u64) -> str needs { Native } {
+    if address == 0 { return "" }
+    let buf: Vec<u8> = Vec.filled(256, 0)
+    let len = Native.copy_string(mut buf, address, 256)
+    std.text.from_utf8_lossy(buf[0..std.num.min(len, 255)])
+}
+
+/// Families are compared without case and spaces.
+priv fn family_key(name: str) -> str { std.text.lower(name).replace(" ", "") }
+
+/// The installed families, by key.
+priv fn installed_families(map: u64) -> Map<str, str> needs { Native } {
+    let out: Map<str, str> = Map.new()
+    for i in 0..Native.model_len(map) {
+        let family = Native.model_item(map, i)
+        let name = string_at(Native.family_name(family))
+        Native.object_unref(family)
+        out.insert(family_key(name), name.clone())
+    }
+    out
+}
+
+priv fn add_family(mut names: Vec<str>, installed: Map<str, str>, name: str) {
+    if installed.lookup(family_key(name)) is .Some(found) && !names.contains(found) { names.push(found) }
+}
+
+/// The installed families of a CSS-like list, then those of last resort.
+priv fn resolve_families(wanted: str, installed: Map<str, str>) -> Vec<str> {
+    let names: Vec<str> = []
+    for part in wanted.split(",") {
+        let name = part.replace("\"", "").replace("'", "").trim().clone()
+        if family_key(name) is "monospace" | "ui-monospace" {
+            for m in MONOSPACE { add_family(mut names, installed, m) }
+        } else {
+            add_family(mut names, installed, name)
+        }
+    }
+    for m in MONOSPACE { add_family(mut names, installed, m) }
+    for m in SYMBOLS { add_family(mut names, installed, m) }
+    names
+}
+
+priv fn make_desc(families: str, size: f64, style: u64) -> u64 needs { Native } {
+    let d = Native.desc_new()
+    Native.desc_set_family(d, c_string(families))
+    Native.desc_set_size(d, size * PANGO_SCALE)
+    Native.desc_set_weight(d, if style & 1 != 0 { WEIGHT_BOLD } else { WEIGHT_NORMAL })
+    Native.desc_set_style(d, if style & 2 != 0 { STYLE_ITALIC } else { 0 })
+    d
+}
+
+/// Measures the font, in pixels.
+priv fn measure(font: u64, size: i64, letter_spacing: f64, line_height: f64) -> CellMetrics needs { Native } {
+    let face = Native.hb_font_face(Native.font_hb(font))
+    let upem = std.num.max(1, Native.hb_upem(face).to_i64())
+    // A new font has the scale of the design, so everything is in units.
+    let units = Native.hb_font_create(face)
+    defer Native.hb_font_destroy(units)
+    let extents: [i32; 12] = [0; 12]
+    let _ = Native.hb_extents(units, mut extents)
+    let glyph: u32 = 0
+    let _ = Native.hb_glyph(units, 'W', mut glyph)
+    let advance = Native.hb_advance(units, glyph).to_i64()
+    let x_height: i32 = 0
+    let _ = Native.hb_metric(units, TAG_X_HEIGHT, mut x_height)
+
+    // FreeType's fixed-point advance, as Chrome had it: it falls just short of a whole pixel at
+    // some sizes, which then rounds down.
+    let scale = (size * 64 * 65536 + upem / 2) / upem
+    let char_w = (advance * scale + 32) / 64 / 65536
+    let px = size.to_f64() / upem.to_f64()
+    let ascent = (extents[0].to_f64() * px).round().to_i64()
+    let descent = (-extents[1].to_f64() * px).round().to_i64()
+    let char_h = ascent + descent
+    let spacing = letter_spacing.round().to_i64()
+    let cell_h = std.num.max(1, (char_h.to_f64() * line_height).floor().to_i64())
+    let char_top = ((cell_h - char_h).to_f64() / 2.0).round().to_i64()
+    let baseline = char_top + ascent
+    let x = (x_height.to_f64() * px).round().to_i64()
+    if x <= 0 { x = ascent * 2 / 3 }
+    CellMetrics {
+        cell_w: std.num.max(1, char_w + spacing),
+        cell_h,
+        glyph_x: std.num.max(0, spacing / 2),
+        baseline,
+        char_top,
+        strike_y: baseline - x / 2,
+        line_w: std.num.max(1, (size.to_f64() / 15.0).round().to_i64()),
+        font_size: size,
+    }
+}
+
+pub fn Fonts.open(o: Options) -> Fonts needs { Native } fails { Fault } {
+    let map = Native.default_font_map()
+    let families = resolve_families(o.font_family, installed_families(map))
+    if families.is_empty() { fail Fault { msg: "no fonts found for \"${o.font_family}\"" } }
+    let list = std.text.join(families, ",")
+    let size = o.font_size.to_f64()
+    let context = Native.create_context(map)
+    let descs: [u64; 4] = [0; 4]
+    let fake_bold: [bool; 4] = [false; 4]
+    let metrics: Option<CellMetrics> = .None
+    for i in 0u64..4 {
+        descs[i] = make_desc(list, size, i)
+        // The metrics are those of the first family alone.
+        let alone = make_desc(families[0], size, i)
+        let font = Native.load_font(map, context, alone)
+        Native.desc_free(alone)
+        if font == 0 { fail Fault { msg: "could not load the font ${families[0]}" } }
+        let got = Native.font_describe(font)
+        fake_bold[i] = i & 1 != 0 && Native.desc_weight(got) < 600
+        Native.desc_free(got)
+        if i == 0 { metrics = .Some(measure(font, o.font_size, o.letter_spacing, o.line_height)) }
+        Native.object_unref(font)
+    }
+    // Thin strokes come out too light with plain coverage; this is the exponent VHS settled on.
+    let gamma = [(255.0 * (v.to_f64() / 255.0).sqrt()).round().to_u8() for v in 0u64..256]
+    Fonts {
+        metrics: metrics ?? fail Fault { msg: "could not measure the font" },
+        family: families[0].clone(), size, context,
+        layout: Native.layout_new(context),
+        descs, emoji_desc: make_desc(list, EMOJI_SIZE, 0), fake_bold,
+        gamma: move gamma,
+    }
+}
+
+pub fn Fonts.close(move f: Fonts) needs { Native } {
+    for d in f.descs { Native.desc_free(d) }
+    Native.desc_free(f.emoji_desc)
+    Native.object_unref(f.layout)
+    Native.object_unref(f.context)
+}
+
+/// A blank image `draw` draws on through a Cairo context, as rows of `stride` bytes.
+pub fn draw_native(w: i64, h: i64, color: bool, draw: |u64| -> ()) -> (Vec<u8>, i64) needs { Native } {
+    let surface = Native.image_surface(if color { FORMAT_ARGB32 } else { FORMAT_A8 }, w.to_i32(), h.to_i32())
+    defer Native.surface_destroy(surface)
+    let c = Native.cairo_create(surface)
+    Native.set_antialias(c, ANTIALIAS_BEST)
+    Native.set_tolerance(c, 0.05)
+    draw(c)
+    Native.cairo_destroy(c)
+    Native.surface_flush(surface)
+    let stride = Native.surface_stride(surface).to_i64()
+    let raw: Vec<u8> = Vec.filled((stride * h).to_u64(), 0)
+    let data = Native.surface_data(surface)
+    if data != 0 && Native.surface_status(surface) == 0 {
+        let _ = Native.copy_bytes(mut raw, data, (stride * h).to_u64())
+    }
+    (move raw, stride)
+}
+
+/// Draws the layout's text with its origin at `x`, `y` and returns the part with ink.
+priv fn Fonts.raster(f: Fonts, w: i64, h: i64, x: i64, y: i64, color: bool) -> Option<Glyph> needs { Native } {
+    let bpp: i64 = if color { 4 } else { 1 }
+    let line = Native.layout_line(f.layout, 0)
+    let (raw, stride) = draw_native(w, h, color, { c =>
+        Native.move_to(c, x.to_f64(), y.to_f64())
+        if color {
+            Native.show_line(c, line)
+        } else {
+            Native.line_path(c, line)
+            Native.fill(c)
+        }
+    })
+    let (x0, y0, x1, y1) = (w, h, -1i64, -1i64)
+    for row in 0..h {
+        for col in 0..w {
+            // The last byte of a little-endian ARGB pixel is its alpha.
+            if raw[(row * stride + col * bpp + bpp - 1).to_u64()] == 0 { continue }
+            x0 = std.num.min(x0, col)
+            x1 = std.num.max(x1, col)
+            y0 = std.num.min(y0, row)
+            y1 = std.num.max(y1, row)
+        }
+    }
+    if x1 < 0 { return .None }
+    let gw = x1 - x0 + 1
+    let gh = y1 - y0 + 1
+    let pixels: Vec<u8> = Vec.with_capacity((gw * gh * bpp).to_u64())
+    for row in y0..y1 + 1 {
+        for col in x0..x1 + 1 {
+            let at = (row * stride + col * bpp).to_u64()
+            if color {
+                pixels.push(raw[at + 2])
+                pixels.push(raw[at + 1])
+                pixels.push(raw[at])
+                pixels.push(raw[at + 3])
+            } else {
+                pixels.push(f.gamma[raw[at].to_u64()])
+            }
+        }
+    }
+    .Some(Glyph { x: x0 - x, y: y0 - y, w: gw, h: gh, color, pixels: move pixels })
+}
+
+/// Whether an image drawn in black has any other color.
+priv fn Glyph.has_hue(g: Glyph) -> bool {
+    for i in 0..g.pixels.len() { if i % 4 != 3 && g.pixels[i] != 0 { return true } }
+    false
+}
+
+/// Draws a cluster that takes `cells` cells, or nothing if it is blank.
+pub fn Fonts.glyph(f: Fonts, cluster: str, look: u16, cells: i64) -> Option<Glyph> needs { Native } {
+    let m = f.metrics
+    let style = (look & (LOOK_BOLD | LOOK_ITALIC)).to_u64()
+    Native.layout_set_font(f.layout, f.descs[style])
+    Native.layout_set_text(f.layout, c_string(cluster), cluster.len().to_i32())
+    let pad = f.size.to_i64() * 2 + 4
+    let w = cells * m.cell_w + 2 * pad
+    let h = m.cell_h + 2 * pad
+    // Glyphs with colors of their own, emoji, are images instead of outlines.
+    let probe = f.raster(w, h, pad, pad + m.baseline, true) ?? return .None
+    if !probe.has_hue() {
+        let g = f.raster(w, h, pad, pad + m.baseline, false) ?? return .None
+        g.x += m.glyph_x
+        g.y += m.baseline
+        return .Some(if f.fake_bold[style] { thicken(g) } else { g })
+    }
+    Native.layout_set_font(f.layout, f.emoji_desc)
+    let big = EMOJI_SIZE.to_i64()
+    let image = f.raster(big * (cells + 2), big * 3, big / 2, big * 2, true) ?? return .None
+    .Some(fit_image(image, cells * m.cell_w, m.cell_h, f.size * 1.1))
+}
+
+/// Fakes a bold face by drawing the glyph twice, a pixel apart.
+priv fn thicken(g: Glyph) -> Glyph {
+    let w = g.w + 1
+    let pixels: Vec<u8> = Vec.with_capacity((w * g.h).to_u64())
+    for row in 0..g.h {
+        for col in 0..w {
+            let at = (row * g.w + col).to_u64()
+            let a = if col < g.w { g.pixels[at].to_u32() } else { 0 }
+            let b = if col > 0 { g.pixels[at - 1].to_u32() } else { 0 }
+            pixels.push((a + b - a * b / 255).to_u8())
+        }
+    }
+    Glyph { x: g.x, y: g.y, w, h: g.h, color: false, pixels: move pixels }
+}
+
+/// Shrinks an image to `size` pixels, or to its cells if they are smaller, centered in them.
+priv fn fit_image(g: Glyph, cells_w: i64, cell_h: i64, size: f64) -> Glyph {
+    let (gw, gh) = (g.w.to_f64(), g.h.to_f64())
+    let fit = std.num.min(size / gh, std.num.min(cells_w.to_f64() / gw, cell_h.to_f64() / gh))
+    let w = std.num.max(1, (gw * fit).round().to_i64())
+    let h = std.num.max(1, (gh * fit).round().to_i64())
+    let pixels: Vec<u8> = Vec.with_capacity((w * h * 4).to_u64())
+    // Each pixel is the mean of those it covers, weighted by how much it covers them.
+    for row in 0..h {
+        let top = row.to_f64() * gh / h.to_f64()
+        let bottom = (row + 1).to_f64() * gh / h.to_f64()
+        for col in 0..w {
+            let left = col.to_f64() * gw / w.to_f64()
+            let right = (col + 1).to_f64() * gw / w.to_f64()
+            let sum: [f64; 4] = [0.0; 4]
+            let total = 0.0
+            for y in top.floor().to_i64()..std.num.min(g.h, bottom.ceil().to_i64()) {
+                let wy = std.num.min(bottom, (y + 1).to_f64()) - std.num.max(top, y.to_f64())
+                for x in left.floor().to_i64()..std.num.min(g.w, right.ceil().to_i64()) {
+                    let wx = std.num.min(right, (x + 1).to_f64()) - std.num.max(left, x.to_f64())
+                    let at = ((y * g.w + x) * 4).to_u64()
+                    for i in 0u64..4 { sum[i] += g.pixels[at + i].to_f64() * wx * wy }
+                    total += wx * wy
+                }
+            }
+            for v in sum { pixels.push((v / total).round().to_u8()) }
+        }
+    }
+    Glyph { x: (cells_w - w) / 2, y: (cell_h - h) / 2, w, h, color: true, pixels: move pixels }
+}

@@ -1,0 +1,47 @@
+namespace bloodshot
+
+priv fn sent(t: vt.Terminal, keys: Vec<vt.KeyEvent>) -> str {
+    let out = std.bytes.Bytes.new()
+    for k in keys { out.push_bytes(t.encode_key(k, .Both)) }
+    out.to_str() ?? "?"
+}
+
+priv fn ctrl(t: vt.Terminal, args: str) -> str {
+    if ctrl_key(args) is .Some(k) { sent(t, [k]) } else { "" }
+}
+
+// What VHS sends for the same commands.
+test "control keys" {
+    let t = vt.Terminal.new(5, 20)
+    assert ctrl(t, "C") == "\x03"
+    assert ctrl(t, "c") == "\x03"
+    assert ctrl(t, "Alt a") == "\x1b\x01"
+    assert ctrl(t, "Left") == "\x1b[1;5D"
+    assert ctrl(t, "Shift Right") == "\x1b[1;6C"
+    assert ctrl(t, "Alt Left") == "\x1b[1;7D"
+    assert ctrl(t, "-") == "\x1f"
+    assert ctrl(t, "@") == "\0"
+    assert ctrl(t, "Space") == "\0"
+    assert ctrl(t, "]") == "\x1d"
+    assert ctrl(t, "Backspace") == "\x08"
+    assert ctrl(t, "Shift") == ""
+}
+
+test "alt and shift" {
+    let t = vt.Terminal.new(5, 20)
+    let alt = vt.KeyMods { alt: true }
+    let shift = vt.KeyMods { shift: true }
+    assert sent(t, modified_keys("b", alt)) == "\x1bb"
+    assert sent(t, modified_keys("B", alt)) == "\x1bB"
+    assert sent(t, modified_keys("Enter", alt)) == "\x1b\r"
+    assert sent(t, modified_keys("Tab", shift)) == "\x1b[Z"
+    assert sent(t, modified_keys("a", shift)) == "A"
+    assert sent(t, modified_keys("]", shift)) == "}"
+}
+
+test "arrows follow the mode of the terminal" {
+    let t = vt.Terminal.new(5, 20)
+    assert sent(t, [plain_key(.Up)]) == "\x1b[A"
+    t.feed_str("\x1b[?1h")
+    assert sent(t, [plain_key(.Up)]) == "\x1bOA"
+}

@@ -1,0 +1,227 @@
+/// Draws the two layers of a frame: the text, which is opaque, and the cursor over it. What goes
+/// where follows `render.go` of charmbracelet/vhs.
+namespace bloodshot
+
+/// RGBA pixels. Only rows that are `open` can be drawn on.
+pub struct Canvas {
+    pub w: i64,
+    pub h: i64,
+    pub pixels: Vec<u8>,
+    priv open: Vec<bool>,
+}
+
+pub fn Canvas.new(w: i64, h: i64) -> Canvas {
+    Canvas {
+        w, h,
+        pixels: Vec.filled((w * h * 4).to_u64(), 0),
+        open: Vec.filled(h.to_u64(), true),
+    }
+}
+
+pub fn Canvas.fill(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: vt.Rgb) {
+    let x0 = std.num.max(x, 0)
+    let x1 = std.num.min(x + w, c.w)
+    for row in std.num.max(y, 0)..std.num.max(y, std.num.min(y + h, c.h)) {
+        if !c.open[row.to_u64()] { continue }
+        let at = ((row * c.w + x0) * 4).to_u64()
+        for _ in x0..std.num.max(x0, x1) {
+            c.pixels[at] = color.r
+            c.pixels[at + 1] = color.g
+            c.pixels[at + 2] = color.b
+            c.pixels[at + 3] = 255
+            at += 4
+        }
+    }
+}
+
+/// `src` over `dst` with 8 bits of coverage, rounded as Go's `image/draw` does.
+@inline
+priv fn over(dst: u8, src: u8, coverage: u32) -> u8 {
+    let ma = coverage * 0x101
+    let a = (0xffff - ma) * 0x101
+    let mixed = (dst.to_u64() * a.to_u64() + (src.to_u32() * 0x101).to_u64() * ma.to_u64()) / 0xffff
+    (mixed >> 8).to_u8()
+}
+
+/// Draws a glyph in the cell whose top-left is at `x`, `y`.
+pub fn Canvas.glyph(mut c: Canvas, g: Glyph, x: i64, y: i64, color: vt.Rgb) {
+    let bpp: u64 = if g.color { 4 } else { 1 }
+    for row in 0..g.h {
+        let to_y = y + g.y + row
+        if to_y < 0 || to_y >= c.h || !c.open[to_y.to_u64()] { continue }
+        for col in 0..g.w {
+            let to_x = x + g.x + col
+            if to_x < 0 || to_x >= c.w { continue }
+            let from = (row * g.w + col).to_u64() * bpp
+            let to = ((to_y * c.w + to_x) * 4).to_u64()
+            if g.color {
+                let rest = 255 - g.pixels[from + 3].to_u32()
+                for i in 0u64..4 {
+                    let v = g.pixels[from + i].to_u32() + (c.pixels[to + i].to_u32() * rest + 127) / 255
+                    c.pixels[to + i] = std.num.min(v, 255).to_u8()
+                }
+                continue
+            }
+            let coverage = g.pixels[from].to_u32()
+            if coverage == 0 { continue }
+            c.pixels[to] = over(c.pixels[to], color.r, coverage)
+            c.pixels[to + 1] = over(c.pixels[to + 1], color.g, coverage)
+            c.pixels[to + 2] = over(c.pixels[to + 2], color.b, coverage)
+            c.pixels[to + 3] = over(c.pixels[to + 3], 255, coverage)
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct GlyphKey { cluster: u32, look: u16, span: u8 }
+
+pub struct Painter {
+    pub fonts: Fonts,
+    /// The text layer of the last sheet painted.
+    pub text: Canvas,
+    priv origin_x: i64,
+    priv origin_y: i64,
+    priv theme: Theme,
+    priv glyphs: Vec<Option<Glyph>>,
+    priv glyph_ids: Map<GlyphKey, u64>,
+    priv shown: Option<u64>,
+}
+
+/// Prepares to paint frames of `w` by `h` pixels, with the terminal in their middle.
+pub fn Painter.new(move fonts: Fonts, theme: Theme, w: i64, h: i64, grid: Grid) -> Painter {
+    let m = fonts.metrics
+    Painter {
+        fonts: move fonts, text: Canvas.new(w, h),
+        origin_x: std.num.max(0, (w - grid.cols * m.cell_w) / 2),
+        origin_y: std.num.max(0, (h - grid.rows * m.cell_h) / 2),
+        theme, glyphs: [], glyph_ids: Map.new(), shown: .None,
+    }
+}
+
+/// The index of the drawn glyph, which is drawn the first time.
+priv fn Painter.glyph(mut p: Painter, film: Film, cluster: u32, look: u16, span: u8) -> u64 needs { Native } {
+    let key = GlyphKey { cluster, look: look & (LOOK_BOLD | LOOK_ITALIC), span }
+    if p.glyph_ids.lookup(key) is .Some(id) { return id }
+    let text = film.clusters[cluster.to_u64()]
+    let shape = shape_glyph(text, p.fonts.metrics)
+    if shape.is_none() { shape = p.fonts.glyph(text, look, span.to_i64()) }
+    let id = p.glyphs.len()
+    p.glyphs.push(move shape)
+    p.glyph_ids.insert(key, id)
+    id
+}
+
+/// Paints a sheet, touching only the rows that differ from the last one.
+pub fn Painter.paint(mut p: Painter, film: Film, sheet_id: u64) needs { Native } {
+    let sheet = film.sheets[sheet_id]
+    let rows = sheet.rows.len()
+    let m = p.fonts.metrics
+    // Glyphs can stick out of their row, so the rows around a changed one are painted as well.
+    let stale: Vec<bool> = Vec.filled(rows, true)
+    let whole = true
+    if p.shown is .Some(last) && film.sheets[last].bg == sheet.bg && film.sheets[last].rows.len() == rows {
+        whole = false
+        let old = film.sheets[last].rows
+        for r in 0..rows {
+            stale[r] = old[r] != sheet.rows[r] || (r > 0 && old[r - 1] != sheet.rows[r - 1])
+                || (r + 1 < rows && old[r + 1] != sheet.rows[r + 1])
+        }
+    }
+    for y in 0..p.text.h {
+        let r = (y - p.origin_y) / m.cell_h
+        let inside = y >= p.origin_y && r < rows.to_i64()
+        p.text.open[y.to_u64()] = whole || (inside && stale[r.to_u64()])
+    }
+    p.text.fill(0, 0, p.text.w, p.text.h, sheet.bg)
+    for r in 0..rows {
+        if !stale[r] { continue }
+        for ink in film.rows[sheet.rows[r].to_u64()] {
+            if ink.bg == sheet.bg { continue }
+            p.text.fill(p.origin_x + ink.col.to_i64() * m.cell_w, p.origin_y + r.to_i64() * m.cell_h,
+                ink.span.to_i64() * m.cell_w, m.cell_h, ink.bg)
+        }
+    }
+    for r in 0..rows {
+        if !(stale[r] || (r > 0 && stale[r - 1]) || (r + 1 < rows && stale[r + 1])) { continue }
+        for ink in film.rows[sheet.rows[r].to_u64()] { p.ink(film, ink, r.to_i64()) }
+    }
+    p.shown = .Some(sheet_id)
+}
+
+priv fn Painter.ink(mut p: Painter, film: Film, ink: Ink, row: i64) needs { Native } {
+    let m = p.fonts.metrics
+    let x = p.origin_x + ink.col.to_i64() * m.cell_w
+    let y = p.origin_y + row * m.cell_h
+    let w = ink.span.to_i64() * m.cell_w
+    if ink.cluster != 0 && ink.look & LOOK_CONCEAL == 0 {
+        let id = p.glyph(film, ink.cluster, ink.look, ink.span)
+        if p.glyphs[id] is .Some(g) { p.text.glyph(g, x, y, ink.fg) }
+    }
+    if ink.look & LOOK_LINK != 0 {
+        // Links have a dashed underline whatever their style, like in xterm.js.
+        p.text.underline(m, x, y, w, .Dashed, ink.ul)
+    } else if ink.underline != .None {
+        p.text.underline(m, x, y, w, ink.underline, ink.ul)
+    }
+    if ink.look & LOOK_STRIKE != 0 { p.text.fill(x, y + m.strike_y, w, m.line_w, ink.fg) }
+    if ink.look & LOOK_OVERLINE != 0 { p.text.fill(x, y + m.char_top, w, m.line_w, ink.fg) }
+}
+
+priv fn Canvas.underline(mut c: Canvas, m: CellMetrics, x: i64, y: i64, w: i64, kind: vt.Underline, color: vt.Rgb) {
+    let lw = m.line_w
+    let line = y + std.num.min(m.cell_h - lw, m.baseline + lw)
+    match kind {
+        .None => {},
+        .Double => {
+            let top = std.num.max(y + m.baseline + 1, line - lw)
+            c.fill(x, top, w, lw, color)
+            c.fill(x, std.num.min(y + m.cell_h - lw, top + 2 * lw), w, lw, color)
+        },
+        .Curly => {
+            for i in 0..w {
+                let turn = 6.283185307179586 * i.to_f64() / m.cell_w.to_f64()
+                c.fill(x + i, line + (lw.to_f64() * turn.sin()).round().to_i64(), 1, lw, color)
+            }
+        },
+        .Dotted => {
+            let i: i64 = 0
+            while i < w {
+                c.fill(x + i, line, std.num.min(lw, w - i), lw, color)
+                i += 2 * lw
+            }
+        },
+        .Dashed => {
+            let on = w * 6 / 10
+            let off = w * 3 / 10
+            c.fill(x, line, on, lw, color)
+            c.fill(x + on + off, line, w - on - off, lw, color)
+        },
+        _ => c.fill(x, line, w, lw, color),
+    }
+}
+
+/// Draws the cursor layer, which is transparent but for the cursor.
+pub fn Painter.caret(mut p: Painter, film: Film, caret: Caret) -> Canvas needs { Native } {
+    let layer = Canvas.new(p.text.w, p.text.h)
+    if !caret.visible { return layer }
+    let m = p.fonts.metrics
+    let x = p.origin_x + caret.col.to_i64() * m.cell_w
+    let y = p.origin_y + caret.row.to_i64() * m.cell_h
+    let w = caret.span.to_i64() * m.cell_w
+    match caret.shape {
+        .Underline => layer.fill(x, y + m.cell_h - m.line_w, w, m.line_w, p.theme.cursor),
+        .Bar => layer.fill(x, y, m.line_w, m.cell_h, p.theme.cursor),
+        .Block => {
+            layer.fill(x, y, w, m.cell_h, p.theme.cursor)
+            if caret.cluster != 0 {
+                let id = p.glyph(film, caret.cluster, caret.look, caret.span)
+                if p.glyphs[id] is .Some(g) { layer.glyph(g, x, y, p.theme.accent) }
+            }
+        },
+    }
+    layer
+}
+
+pub fn Canvas.png(c: Canvas) -> Vec<u8> {
+    image.png_encode(image.Image { w: c.w.to_u32(), h: c.h.to_u32(), pixels: c.pixels.clone() }) ?? []
+}

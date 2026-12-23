@@ -1,0 +1,111 @@
+/// Turns tape keys into the key presses sent to the terminal. Follows `keys.go` of
+/// charmbracelet/vhs.
+namespace bloodshot
+
+/// Characters that are keys of their own, so that the terminal encodes them by its modes.
+priv fn special_key(c: u32) -> Option<vt.Key> {
+    match c {
+        0x08 => .Some(.Backspace),
+        0x0a | 0x0d => .Some(.Enter),
+        0x09 => .Some(.Tab),
+        0x1b => .Some(.Escape),
+        0x2190 => .Some(.Left),
+        0x2191 => .Some(.Up),
+        0x2192 => .Some(.Right),
+        0x2193 => .Some(.Down),
+        _ => .None,
+    }
+}
+
+/// The key a command such as `Enter` or `PageUp` presses.
+pub fn command_key(kind: Tok) -> Option<vt.Key> {
+    match kind {
+        .Backspace => .Some(.Backspace),
+        .Delete => .Some(.Delete),
+        .Insert => .Some(.Insert),
+        .Down => .Some(.Down),
+        .Enter => .Some(.Enter),
+        .Left => .Some(.Left),
+        .Right => .Some(.Right),
+        .Space => .Some(.Char(0x20)),
+        .Up => .Some(.Up),
+        .Tab => .Some(.Tab),
+        .Escape => .Some(.Escape),
+        .PageUp => .Some(.PageUp),
+        .PageDown => .Some(.PageDown),
+        _ => .None,
+    }
+}
+
+pub fn char_text(c: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    let _ = out.push_scalar(c)
+    out.to_str() ?? ""
+}
+
+pub fn plain_key(key: vt.Key) -> vt.KeyEvent {
+    let text = if key is .Char(c) { char_text(c) } else { "" }
+    vt.KeyEvent { key, text }
+}
+
+/// What a key of a US keyboard types with Shift held.
+priv fn shifted(c: u32) -> u32 {
+    let plain = "1234567890-=[]\\;',./`"
+    let shift = "!@#$$%^&*()_+{}|:\"<>?~"
+    if c < 0x80 {
+        for i in 0..plain.len() { if plain.byte(i).to_u32() == c { return shift.byte(i).to_u32() } }
+    }
+    let upper = std.text.upper(char_text(c))
+    for first in upper.chars() { return first }
+    c
+}
+
+/// Typing `c` with `Alt` or `Shift` held.
+priv fn modified_char(c: u32, mods: vt.KeyMods) -> vt.KeyEvent {
+    if special_key(c) is .Some(key) { return vt.KeyEvent { key, mods } }
+    let typed = if mods.shift { shifted(c) } else { c }
+    vt.KeyEvent { key: .Char(typed), mods, text: char_text(typed) }
+}
+
+/// The key presses of an `Alt+...` or `Shift+...` command.
+pub fn modified_keys(args: str, mods: vt.KeyMods) -> Vec<vt.KeyEvent> {
+    match args {
+        "Enter" => [vt.KeyEvent { key: .Enter, mods }],
+        "Tab" => [vt.KeyEvent { key: .Tab, mods }],
+        _ => [modified_char(c, mods) for c in args.chars()],
+    }
+}
+
+/// The key press of a `Ctrl+...` command, whose arguments are separated by spaces. A modifier on
+/// its own presses nothing.
+pub fn ctrl_key(args: str) -> Option<vt.KeyEvent> {
+    let words = args.split(" ")
+    let mods = vt.KeyMods { ctrl: true }
+    let last = words.len() - 1
+    for i in 0..last {
+        if words[i] == "Shift" { mods.shift = true }
+        if words[i] == "Alt" { mods.alt = true }
+    }
+    let key: vt.Key = match words[last] {
+        "" | "Shift" | "Alt" => return .None,
+        "Enter" => .Enter,
+        "Space" | "@" => .Char(0x20),
+        "Backspace" => .Backspace,
+        "Left" => .Left,
+        "Right" => .Right,
+        "Up" => .Up,
+        "Down" => .Down,
+        // Ctrl+- is the same control character as Ctrl+_.
+        "-" => .Char(0x5f),
+        _ => {
+            let c = words[last].byte(0)
+            if c >= 'A' && c <= 'Z' {
+                mods.shift = true
+                .Char((c + 32).to_u32())
+            } else {
+                .Char(c.to_u32())
+            }
+        },
+    }
+    .Some(vt.KeyEvent { key, mods })
+}
