@@ -1,45 +1,52 @@
-# Bloodshot
+# ![Bloodshot](assets/header.svg)
 
-Records terminal sessions from [VHS](https://github.com/charmbracelet/vhs) `.tape` files, written in
-[Blood](https://github.com/anomalyco/blood). The command is `shot`.
+Terminal recordings from a script: a port of Charmbracelet's
+[VHS](https://github.com/charmbracelet/vhs) to
+[Blood](https://github.com/anomalyco/blood). Write what to type in a `.tape`
+file, and `shot` runs it in a real shell and makes a GIF, a video, screenshots
+or text. It reads the same tapes as VHS.
 
-![A terminal in which commands are typed and run](examples/demo.gif)
+![A terminal that prints a short tape, then plays it with shot](examples/demo.gif)
 
-That is [`examples/demo.tape`](examples/demo.tape). To make it again:
+That is `shot` recording itself, from
+[examples/demo.tape](examples/demo.tape).
 
-```sh
-./shot examples/demo.tape
-```
+## Build and try it
 
-`shot` runs the tape's commands in a real shell on a pseudo-terminal, emulates the terminal, draws it,
-and has FFmpeg make the video. **A tape runs with your permissions, so read one before you play it.**
-
-## Build
-
-You need Blood 0.0.19, Pango (which brings Cairo and HarfBuzz) and FFmpeg:
+Needs Blood 0.0.19, Pango and FFmpeg. Tested on macOS only.
 
 ```sh
 brew install pango ffmpeg
+
+git clone https://github.com/evalexpr/bloodshot.git
+cd bloodshot
 blood build bloodshot.main -o shot
+
+./shot examples/demo.tape
+open examples/demo.gif
 ```
 
-Homebrew may cause linker warnings about the macOS version its libraries were built for. They are harmless.
+This makes the recording above again. The linker may warn that Homebrew's
+libraries were built for another macOS version, which is harmless.
 
-## Use
+## Use it
 
 ```sh
-shot demo.tape                  # run a tape
-shot demo.tape -o other.mp4     # write this instead of the tape's videos
-shot < demo.tape                # read it from standard input
-shot new demo                   # start a new demo.tape
-shot validate *.tape            # check tapes without running them
-shot themes                     # list the 348 themes
+./shot new demo                      # write a demo.tape to start from
+./shot demo.tape                     # play it and make its outputs
+./shot demo.tape -o demo.mp4         # make this video instead of the tape's
+./shot -q < demo.tape                # from standard input, printing only errors
+./shot validate *.tape               # check tapes without running them
+./shot themes                        # list the 348 color themes
 ```
 
-A tape is a list of commands, one after the other:
+A tape runs real commands with your permissions, so read one before you play
+it.
+
+## Write a tape
 
 ```elixir
-Output demo.gif                 # also .mp4, .webm, a directory/ of frames, or .txt
+Output demo.gif                 # or .mp4, .webm, .txt, or a directory/ of frames
 Set FontSize 28
 Set Width 1000
 Set Height 400
@@ -50,37 +57,78 @@ Type "cd $(mktemp -d); clear" Enter
 Show
 
 Type "sleep 1; echo done" Enter
-Wait+Screen /(?m)^done/         # or until the prompt is back: Wait
+Wait+Screen /(?m)^done/         # or just Wait, until the prompt is back
 Screenshot done.png
 Sleep 2s
 ```
 
-The [VHS README](https://github.com/charmbracelet/vhs#vhs-command-reference) describes every command
-and setting. With `Output golden.txt`, a tape can also serve as a test of a command-line program.
+| | |
+|---|---|
+| `Type "ls"`, `Type@10ms "ls"` | Type text, at a speed of its own if you like |
+| `Enter`, `Tab`, `Backspace 5`, `Up@50ms 3` | Press a key, repeatedly |
+| `Ctrl+C`, `Alt+.`, `Shift+Tab` | Press keys together |
+| `Sleep 500ms` | Keep recording for a while |
+| `Wait`, `Wait+Screen@10s /regex/` | Keep recording until the last line or the screen matches |
+| `Hide`, `Show` | Stop and resume recording |
+| `Screenshot a.png` | Save the current picture |
+| `Copy "text"`, `Paste` | Use the clipboard (yours, so it is overwritten) |
+| `Env NAME "value"` | Set an environment variable |
+| `Require git` | Stop at once if a program is missing |
+| `Source setup.tape` | Include another tape |
+| `Set WindowBar Colorful` | Change a setting; settings go before the first command |
 
-## Compatibility
+The [VHS command reference](https://github.com/charmbracelet/vhs#vhs-command-reference)
+describes all of them, with every setting for fonts, themes, margins, window
+bars, speed and shells.
 
-All commands and settings of VHS 2.0.1 are there, and a tape gets the same grid, size and key presses.
-What differs:
-
-- There is no `record`, `serve`, `publish` or `man`.
-- `shot` stops with an error where VHS carries on: if the shell or the `MarginFill` image is missing,
-  or if a number makes no sense, as in `Set Framerate 0`.
-- Characters missing from the chosen font can come from a different fallback font.
-- After a program resets the cursor style (`CSI 0 SP q`), the cursor no longer blinks.
-- Only macOS has been tested, with bash and zsh. The other shells of VHS are set up the same way but
-  untried. On Linux it should build, but nobody has tried. Windows is not supported.
-
-## Test
+## Tests
 
 ```sh
 blood test
 ```
 
-The tests need bash and FFmpeg. They only run commands of their own, in a temporary directory.
+This needs bash and FFmpeg. The tests type a few harmless commands of their own
+into a shell. One plays a whole tape and checks the pixels of the GIF, video
+and screenshot that come out.
 
-## Licence
+Bloodshot was also compared by hand with VHS at commit `7952ba1` (2.0.1), on a
+handful of tapes written for it:
 
-[MIT](LICENSE). Bloodshot is a port of VHS, by Charmbracelet, and is not affiliated with them. See
-[THIRD_PARTY.md](THIRD_PARTY.md) for what else it builds on, and [THEME_CREDITS.md](THEME_CREDITS.md)
-for the authors of the themes.
+- **Parsing:** the same verdict, valid or not, on all 109 tapes in the VHS
+  repository. These were only checked, not played.
+- **Size:** the same image size, rows and columns.
+- **Keys:** the same bytes for about 40 key presses.
+- **Pictures:** in five of six screenshots, under 0.2% of pixels were visibly
+  different. The sixth had Chinese text drawn in another fallback font.
+
+## Differences from VHS
+
+Different on purpose:
+
+- A missing shell or margin image is an error, and so are numbers that make no
+  sense, such as `Set Framerate 0`.
+- Frames follow a fixed clock. Recordings ran 2 to 5% longer than those of VHS
+  in the comparison.
+- `shot new` does not overwrite a tape.
+
+Not quite the same:
+
+- Characters missing from your font can come from another fallback font.
+- The cursor stops blinking once a program resets its style (`CSI 0 SP q`).
+
+Not supported:
+
+- The `record`, `serve`, `publish` and `man` commands.
+- Windows. Linux has not been tried, nor have shells other than bash and zsh,
+  though the ones VHS knows are set up the same way.
+
+## License and credit
+
+VHS is by [Charmbracelet](https://charm.land), and this port follows its source
+closely. Bloodshot is not affiliated with them. It is under the
+[MIT license](LICENSE), like VHS. [THIRD_PARTY.md](THIRD_PARTY.md) covers
+xterm.js and the libraries, and [THEME_CREDITS.md](THEME_CREDITS.md) the authors
+of the themes.
+
+[Logo](assets/mark.svg) lettering in
+[Anton](https://fonts.google.com/specimen/Anton).

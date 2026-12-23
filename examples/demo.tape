@@ -1,4 +1,6 @@
-# Makes the picture in the README: shot examples/demo.tape
+# Makes the picture in the README. Run it from the top of the repository, after building:
+#
+#     ./shot examples/demo.tape
 
 Output examples/demo.gif
 
@@ -6,18 +8,21 @@ Set Shell bash
 Set Theme "Catppuccin Mocha"
 Set FontSize 24
 Set Width 1000
-Set Height 560
+Set Height 690
 Set Padding 30
 Set Margin 24
-Set MarginFill "#8c1c2f"
+Set MarginFill "#ed2645"
 Set WindowBar Colorful
 Set BorderRadius 10
 Set TypingSpeed 45ms
 
+# Work in a temporary directory, with a tape to play and a program for it to run.
 Hide
-Type `swatch() { for i in 1 2 3 4 5 6; do printf "\e[4${i}m    \e[0m \e[1;3${i}m%s\e[0m " "$1"; done; echo; }`
+Type@1ms `PATH="$PWD:$PATH"; d=$(mktemp -d); cd "$d"`
 Enter
-Type `bar() { b=; for i in $(seq 5 5 100); do b+=█; printf "\r%3d%% \e[31m%s\e[0m" $i "$b"; sleep 0.05; done; echo; }`
+Type@1ms `printf '%s\n' 'Output hello.gif' 'Set FontSize 32' '' 'Type "echo Hello, tape!"' 'Enter' 'Sleep 1s' > hello.tape`
+Enter
+Type@1ms `rainbow() { for i in 1 2 3 4 5 6; do printf "\e[4${i}m   \e[0m \e[1;3${i}m%s\e[0m " "$1"; done; echo; }`
 Enter
 Type "clear"
 Enter
@@ -25,18 +30,21 @@ Sleep 300ms
 Show
 
 Sleep 500ms
-Type "# Bloodshot plays VHS tapes, in Blood."
-Sleep 700ms
-Enter
-Type "swatch ink"
+Type "cat hello.tape"
 Sleep 300ms
 Enter
-Sleep 800ms
-Type "bar"
+Sleep 1.5s
+Type "shot hello.tape"
+Sleep 300ms
 Enter
-Wait
-Sleep 500ms
-Type "printf '╭───────────╮\n│ 漢字 é 🩸 │\n╰───────────╯\n'"
+Wait@30s
+Sleep 1.5s
+Type "rainbow 漢字"
 Sleep 300ms
 Enter
 Sleep 3s
+
+Hide
+Type@1ms `cd /; rm -r "$d"`
+Enter
+Wait

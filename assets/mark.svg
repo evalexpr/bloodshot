@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Bloodshot">
+  <rect width="128" height="128" rx="26" fill="#101010"/>
+  <g transform="translate(5.8 0) scale(.91)">
+  <path fill="#ed2645" d="M60 13Q64 7 68 13L101 64A43 43 0 1 1 27 64Z"/>
+  <path fill="#f6f5ef" d="M27 81Q64 41 101 81Q64 121 27 81Z"/>
+  <path d="M29 81C34 80 38 82 45 79M36 80.5C39 77 41 77 43 73M38 81.5C41 84 42 86 46 87M99 81C94 80 90 82 83 79M92 80.5C89 84 88 84 85 88M90 81C87 78 87 76 83 74" stroke="#ed2645" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  <circle cx="64" cy="81" r="17" fill="#101010"/>
+  <path fill="#ed2645" d="M59.5 71.5H68.5V90.5H59.5Z"/>
+  </g>
+</svg>
