@@ -1,0 +1,283 @@
+/// `shot record`: runs a shell in the user's terminal and turns what is pressed into a tape.
+/// Follows `record.go` of charmbracelet/vhs.
+namespace bloodshot
+
+/// A pause of this long becomes a `Sleep`.
+priv const PAUSE: u64 = 500_000_000
+/// How often to look for a new size of the terminal and for the end of a pause.
+priv const TICK: u64 = 100_000_000
+
+@derive(Eq, Show)
+pub enum Step {
+    /// Text to type.
+    Text(str),
+    /// A command, such as `Enter` or `Ctrl+C`.
+    Press(str),
+    /// Half a second without a key.
+    Pause,
+}
+
+/// What a control character is called in a tape.
+priv fn control_command(c: u8) -> str {
+    match c {
+        0 => "Ctrl+@",
+        0x08 | 0x7f => "Backspace",
+        0x09 => "Tab",
+        0x0d => "Enter",
+        0x1b => "Escape",
+        0x1c => "Ctrl+\\",
+        0x1d => "Ctrl+]",
+        0x1e => "Ctrl+^",
+        // The same character, and the only name for it that tapes allow.
+        0x1f => "Ctrl+-",
+        _ => "Ctrl+${char_text((c + 64).to_u32())}",
+    }
+}
+
+/// The command of a cursor key by the last letter of its sequence.
+priv fn arrow(letter: u8) -> Option<str> {
+    match letter {
+        'A' => .Some("Up"),
+        'B' => .Some("Down"),
+        'C' => .Some("Right"),
+        'D' => .Some("Left"),
+        // Tapes have no Home and End. In shells and editors these do the same.
+        'H' => .Some("Ctrl+A"),
+        'F' => .Some("Ctrl+E"),
+        _ => .None,
+    }
+}
+
+/// The command for the control sequence `ESC [ params final`, or an empty one for what the
+/// terminal rather than the user has sent.
+priv fn sequence_command(params: str, final_byte: u8) -> Option<str> {
+    let key = arrow(final_byte)
+    if params is "" | "1" { if key is .Some(k) { return .Some(k.clone()) } }
+    if key is .Some(k) && final_byte <= 'D' {
+        if params == "1;5" { return .Some("Ctrl+$k") }
+        if params == "1;6" { return .Some("Ctrl+Shift+$k") }
+        if params == "1;7" { return .Some("Ctrl+Alt+$k") }
+    }
+    match final_byte {
+        'Z' => .Some("Shift+Tab"),
+        '~' => match params {
+            "1" | "7" => .Some("Ctrl+A"),
+            "2" => .Some("Insert"),
+            "3" => .Some("Delete"),
+            "4" | "8" => .Some("Ctrl+E"),
+            "5" => .Some("PageUp"),
+            "6" => .Some("PageDown"),
+            // The marks around pasted text.
+            "200" | "201" => .Some(""),
+            _ => .None,
+        },
+        // Reports of the cursor position, the kind of terminal, its modes and its focus.
+        'R' | 'c' | 'n' | 'y' | 'u' | 't' | 'I' | 'O' => .Some(""),
+        _ => .None,
+    }
+}
+
+priv fn push_text(mut steps: Vec<Step>, mut text: std.bytes.Bytes) {
+    if text.len() == 0 { return }
+    steps.push(.Text(text.to_str() ?? "?"))
+    text.clear()
+}
+
+/// Reads what a terminal sent into steps. Returns how many bytes of it were whole: a character or
+/// sequence may be cut off at the end.
+pub fn read_keys(input: [u8], mut steps: Vec<Step>) -> u64 {
+    let text = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = input.len()
+    while i < n {
+        let c = input[i]
+        if c >= 0x20 && c != 0x7f {
+            let size: u64 = if c < 0x80 { 1 } else if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else { 2 }
+            if i + size > n { break }
+            text.push_bytes(input[i..i + size])
+            i += size
+            continue
+        }
+        push_text(mut steps, mut text)
+        if c != 0x1b || i + 1 >= n {
+            steps.push(.Press(control_command(c)))
+            i += 1
+            continue
+        }
+        let next = input[i + 1]
+        if next == '[' {
+            let end = i + 2
+            while end < n && !(input[end] >= 0x40 && input[end] <= 0x7e) { end += 1 }
+            if end >= n { return i }
+            let params = std.bytes.to_str(input[i + 2..end]) ?? ""
+            if sequence_command(params, input[end]) is .Some(command) {
+                if command != "" { steps.push(.Press(command.clone())) }
+            }
+            i = end + 1
+        } else if next == 'O' && i + 2 < n && arrow(input[i + 2]).is_some() {
+            if arrow(input[i + 2]) is .Some(key) { steps.push(.Press(key.clone())) }
+            i += 3
+        } else if next == ']' || next == 'P' || next == '_' {
+            // A reply such as the color of the background. It ends in BEL or ESC \.
+            let end = i + 2
+            while end < n && input[end] != 0x07 && input[end] != 0x1b { end += 1 }
+            if end >= n || (input[end] == 0x1b && end + 1 >= n) { return i }
+            i = end + if input[end] == 0x07 { 1 } else { 2 }
+        } else if (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next == '.' {
+            steps.push(.Press("Alt+${char_text(next.to_u32())}"))
+            i += 2
+        } else {
+            steps.push(.Press("Escape"))
+            i += 1
+        }
+    }
+    push_text(mut steps, mut text)
+    i
+}
+
+/// `Type` commands for the text. A tape has no escapes in strings, so text with all three kinds of
+/// quotes takes more than one.
+priv fn type_commands(text: str, mut lines: Vec<str>) {
+    let rest = text.clone()
+    while rest != "" {
+        let best: u64 = 0
+        let quote = "\""
+        for q in ["\"", "'", "`"] {
+            let room = rest.find(q) ?? rest.len()
+            if room > best {
+                best = room
+                quote = q.clone()
+            }
+        }
+        lines.push("Type $quote${rest[0..best]}$quote")
+        rest = rest[best..].clone()
+    }
+}
+
+/// Writes the steps as a tape. An `exit` at the end that closed the shell is left out.
+pub fn tape_of(steps: Vec<Step>) -> str {
+    let joined: Vec<Step> = []
+    for s in steps {
+        if s is .Text(more) && joined.len() > 0 && joined[joined.len() - 1] is .Text(before) {
+            let whole = "$before$more"
+            joined.truncate(joined.len() - 1)
+            joined.push(.Text(whole))
+        } else { joined.push(s.clone()) }
+    }
+    let end = joined.len()
+    while end > 0 && joined[end - 1] is .Pause { end -= 1 }
+    if end > 0 && joined[end - 1] == Step.Press("Enter") { end -= 1 }
+    if end > 0 && joined[end - 1] == Step.Text("exit") { joined.truncate(end - 1) }
+
+    let lines: Vec<str> = []
+    let i: u64 = 0
+    while i < joined.len() {
+        let count: u64 = 1
+        while i + count < joined.len() && joined[i + count] == joined[i] { count += 1 }
+        match joined[i] {
+            .Text(text) => type_commands(text, mut lines),
+            .Pause => {
+                let ms = count * 500
+                lines.push(if ms < 1000 { "Sleep ${ms}ms" } else if ms % 1000 == 0 { "Sleep ${ms / 1000}s" } else { "Sleep ${ms / 1000}.5s" })
+            },
+            .Press(command) => {
+                if command.contains("+") { for _ in 0..count { lines.push(command.clone()) } }
+                else if count > 1 { lines.push("$command $count") }
+                else { lines.push(command.clone()) }
+            },
+        }
+        i += count
+    }
+    std.text.join(lines, "\n")
+}
+
+pub bundle Recorder = {
+    pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Signals, std.sys.Tty, std.sys.Poll, std.sys.Stdio, std.sys.Env,
+}
+
+priv fn window_size() -> pty.WinSize needs { std.sys.Tty } {
+    let input = std.os.from_raw(0)
+    let w = std.sys.Tty.winsize(input) ?? std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
+    let _ = std.os.into_raw(move input)
+    pty.WinSize { rows: w.rows, cols: w.cols, xpixel: w.x_pixels, ypixel: w.y_pixels }
+}
+
+priv fn rest_of(bytes: [u8], from: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes[from..])
+    out
+}
+
+/// Passes keys to the shell and its output to the user until the shell ends.
+priv fn relay(mut p: pty.Pty, watcher: std.sys.SignalWatcher, mut steps: Vec<Step>) needs { Recorder } fails { std.sys.IoError } {
+    let size = window_size()
+    let output = std.bytes.Bytes.new()
+    let input = std.bytes.Bytes.new()
+    let pending = std.bytes.Bytes.new()
+    let last = std.sys.Clock.now()
+    let poller = std.sys.Poll.open()?
+    defer { try { std.sys.Poll.close(mut poller)? } catch { _ => {} } }
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    if p.wait_handle() is .PosixFd(fd) {
+        std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    while !p.is_eof() {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(TICK))?
+        if std.sys.Signals.try_recv(watcher)?.is_some() { return }
+        for e in events {
+            if e.token.raw == 0 {
+                input.clear()
+                if std.sys.Stdio.read_in(mut input)? == 0 { return }
+                p.write_all(input)?
+                pending.push_bytes(input)
+                let used = read_keys(pending, mut steps)
+                let left = rest_of(pending, used)
+                pending = move left
+                last = std.sys.Clock.now()
+            } else {
+                output.clear()
+                let _ = p.read_within(mut output, std.time.nanos(0)) ?? 0
+                // The tape goes to the standard output, so the session is shown on the other one.
+                std.sys.Stdio.write_err_bytes(output)?
+            }
+        }
+        while std.sys.Clock.now() >= last + PAUSE {
+            steps.push(.Pause)
+            last += PAUSE
+        }
+        let now = window_size()
+        if now != size {
+            size = now
+            p.resize(size)?
+        }
+    }
+}
+
+pub fn record_tape(shell: str) needs { Recorder } fails { Fault } {
+    if !std.sys.Stdio.is_tty(0) { fail Fault { msg: "record needs a terminal to read keys from" } }
+    let options = pty.SpawnOptions.new(window_size())
+    options.env = .Overlay([("VHS_RECORD", "true")])
+    let p = try { pty.Pty.spawn(shell, [], options)? } catch { _ => fail Fault { msg: "could not start the shell $shell" } }
+    let watcher = try { std.sys.Signals.open([.Term, .Hup])? } catch {
+        _ => {
+            let _ = pty.Pty.kill_and_close(move p)
+            fail Fault { msg: "could not watch for signals" }
+        },
+    }
+    let steps: Vec<Step> = []
+    let input = std.os.from_raw(0)
+    let trouble = try {
+        let before = std.sys.Tty.raw_mode(input)?
+        defer { try { std.sys.Tty.restore(input, before)? } catch { _ => {} } }
+        relay(mut p, watcher, mut steps)?
+        ""
+    } catch { std.sys.IoError { .. } => "the terminal could not be used" }
+    let _ = std.os.into_raw(move input)
+    let _ = pty.Pty.kill_and_close(move p)
+    try { std.sys.Signals.close(move watcher)? } catch { _ => {} }
+    if trouble != "" && steps.is_empty() { fail Fault { msg: trouble } }
+    let head = if shell == "bash" { "" } else { "Set Shell $shell\n" }
+    try { std.sys.Stdio.write_out("$head${tape_of(steps)}\n")? } catch { _ => fail Fault { msg: "could not write the tape" } }
+}

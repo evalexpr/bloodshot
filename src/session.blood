@@ -20,6 +20,8 @@ pub linear struct Session {
     priv watcher: std.sys.SignalWatcher,
     priv term: vt.Terminal,
     priv buf: std.bytes.Bytes,
+    /// The start of a sequence whose end has not come yet, for `keep_blinking`.
+    priv held: std.bytes.Bytes,
     priv events: Vec<vt.Event>,
     priv interval: u64,
     /// When the next frame is due, once the recording started.
@@ -65,7 +67,7 @@ pub fn Session.start(o: Options, env: Vec<(str, str)>, grid: Grid, m: CellMetric
     }
     Session {
         film: Film.new(), recording: false, pty: move p, watcher: move watcher, term: move term,
-        buf: std.bytes.Bytes.new(), events: [], interval: NS_PER_SEC / o.framerate.to_u64(),
+        buf: std.bytes.Bytes.new(), held: std.bytes.Bytes.new(), events: [], interval: NS_PER_SEC / o.framerate.to_u64(),
         next_frame: .None, last_input: now, last_output: 0, colors: 0, blink: o.cursor_blink,
     }
 }
@@ -97,6 +99,48 @@ pub fn Session.run(mut s: Session, until: u64) needs { Machine } fails { Fault }
     }
 }
 
+/// Sequences that give the cursor its default style, and the same ending in a blinking one: in VHS
+/// the default cursor blinks, and in `vt` it does not.
+priv const RESETS: [(str, str); 4] = [
+    ("\x1b[ q", "\x1b[1 q"), ("\x1b[0 q", "\x1b[1 q"), ("\x1bc", "\x1bc\x1b[1 q"), ("\x1b[!p", "\x1b[!p\x1b[1 q"),
+]
+
+priv fn begins(bytes: [u8], with: [u8]) -> bool {
+    bytes.len() >= with.len() && bytes[0..with.len()] == with
+}
+
+/// Output with those replaced. The start of one at the end is kept in `held` until the next call.
+pub fn keep_blinking(output: [u8], mut held: std.bytes.Bytes) -> std.bytes.Bytes {
+    let whole = std.mem.take(mut held)
+    whole.push_bytes(output)
+    let input = whole.view_of()
+    let out = std.bytes.Bytes.new()
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < input.len() {
+        if input[i] == 0x1b {
+            let rest = input[i..]
+            for (reset, blinking) in RESETS {
+                if rest.len() < reset.len() && begins(std.bytes.of_str(reset), rest) {
+                    out.push_bytes(input[done..i])
+                    held.push_bytes(rest)
+                    return out
+                }
+                if begins(rest, std.bytes.of_str(reset)) {
+                    out.push_bytes(input[done..i])
+                    out.push_str(blinking)
+                    done = i + reset.len()
+                    i = done - 1
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    out.push_bytes(input[done..])
+    out
+}
+
 /// Waits up to `ns` for output and feeds it to the terminal.
 priv fn Session.read(mut s: Session, ns: u64) needs { Machine } {
     if s.pty.is_eof() {
@@ -107,7 +151,7 @@ priv fn Session.read(mut s: Session, ns: u64) needs { Machine } {
     let n = s.pty.read_within(mut s.buf, std.time.nanos(ns)) ?? 0
     if n == 0 { return }
     s.last_output = std.sys.Clock.now()
-    s.term.feed(s.buf)
+    s.term.feed(keep_blinking(s.buf, mut s.held))
     s.term.drain_events(mut s.events)
     let events = std.mem.take(mut s.events)
     for e in events {

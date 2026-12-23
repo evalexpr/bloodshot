@@ -35,3 +35,20 @@ test "a shell session" {
         assert film.sheets.len() >= 2
     }
 }
+
+priv fn blinking(chunks: [str]) -> str {
+    let held = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    for c in chunks { out.push_bytes(keep_blinking(std.bytes.of_str(c), mut held)) }
+    out.to_str() ?? "?"
+}
+
+test "the default cursor blinks" {
+    assert blinking(["a\x1b[0 qb\x1b[ qc"]) == "a\x1b[1 qb\x1b[1 qc"
+    assert blinking(["a\x1b[", "0", " qb"]) == "a\x1b[1 qb"
+    assert blinking(["\x1bc\x1b[!p"]) == "\x1bc\x1b[1 q\x1b[!p\x1b[1 q"
+    assert blinking(["\x1b[2 q\x1b", "[31mred"]) == "\x1b[2 q\x1b[31mred"
+    let t = vt.Terminal.new(2, 10)
+    t.feed_str(blinking(["\x1b[2 q\x1b[0 q"]))
+    assert t.cursor().blink
+}

@@ -1,0 +1,97 @@
+/// Publishes to a server in the test itself. Nothing leaves this machine.
+namespace bloodshot
+
+/// Takes one upload from someone with one of `keys`, and answers with its size.
+priv fn take_upload(listener: std.os.Fd, host_key: str, keys: Vec<u64>) -> str needs { SshNative, std.sys.Net, std.sys.Clock } fails { Fault, std.sys.IoError } {
+    let link = Link.adopt(std.os.into_raw(std.sys.Net.accept(listener)?), host_key)?
+    defer link.free()
+    let user = ""
+    let (channel, _) = link.open(.Some(keys.clone()), mut user) ?? return "nobody came in"
+    let bytes = receive(channel, MAX_TAPE)?
+    let _ = send(channel, std.bytes.of_str("https://vhs.example/${bytes.len()}\n"), false)
+    link.finish(channel, 0)
+    user
+}
+
+/// Publishes `gif` to such a server: what both sides end up with.
+priv fn upload(gif: str, dir: str, host_key: str, keys: Vec<u64>) -> (str, str) needs { SshNative, std.sys.Net, std.sys.Clock, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.os.close_quiet(move listener)
+    let host = Host { name: "127.0.0.1", port: std.sys.Net.local_port(listener)? }
+    scope {
+        let server = fork { try { take_upload(listener, host_key, keys)? } catch { _ => "failed" } }
+        let url = try { publish(gif, host, dir)? } catch { Fault { msg } => msg }
+        (url, std.tasks.Task.join_ok(move server))
+    }
+}
+
+test "publishing" {
+    provide { std.sys.Host, std.os.Libc, SshNative, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodshot-ssh")?
+        let dir = tmp.path().clone()
+        defer tmp.close()?
+        let gif = "$dir/a.gif"
+        // Larger than the window of a channel, so that it takes turns to send.
+        std.sys.Fs.write(gif, [7u8 for _ in 0..5_000_000])?
+
+        // The keys are made on first use, for our eyes only.
+        SshNative.key_free(own_key("$dir/data/shot_ed25519")?)
+        SshNative.key_free(own_key("$dir/server/one")?)
+        SshNative.key_free(own_key("$dir/server/two")?)
+        assert std.sys.Fs.stat("$dir/data/shot_ed25519")?.mode & 0o777 == 0o600
+        let ours = public_keys("$dir/data/shot_ed25519.pub")?
+        let others = public_keys("$dir/server/two.pub")?
+        assert ours.len() == 1 && others.len() == 1
+
+        assert upload(gif, "$dir/data", "$dir/server/one", ours)? == ("https://vhs.example/5000000", "vhs")
+        assert std.sys.Fs.exists("$dir/data/known_hosts")?
+        assert upload(gif, "$dir/data", "$dir/server/one", others)?.0 == "the server refused our key"
+        let missing = try { publish("$dir/b.gif", charm(), "$dir/data")? } catch { Fault { msg } => msg }
+        assert missing == "could not read $dir/b.gif"
+    }
+}
+
+test "a server with another key is not trusted" {
+    provide { std.sys.Host, std.os.Libc, SshNative, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodshot-ssh")?
+        let dir = tmp.path().clone()
+        defer tmp.close()?
+        SshNative.key_free(own_key("$dir/data/shot_ed25519")?)
+        SshNative.key_free(own_key("$dir/server/one")?)
+        SshNative.key_free(own_key("$dir/server/two")?)
+        std.sys.write_text("$dir/a.gif", "GIF")?
+        let ours = public_keys("$dir/data/shot_ed25519.pub")?
+        // The server is remembered under its name and port, so it must keep the port.
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.os.close_quiet(move listener)
+        let host = Host { name: "127.0.0.1", port: std.sys.Net.local_port(listener)? }
+        let answers: Vec<str> = []
+        for key in ["one", "two"] {
+            scope {
+                let server = fork { try { take_upload(listener, "$dir/server/$key", ours)? } catch { _ => "failed" } }
+                let answer = try { publish("$dir/a.gif", host, "$dir/data")? } catch { Fault { msg } => msg }
+                answers.push(move answer)
+                let _ = std.tasks.Task.join_ok(move server)
+            }
+        }
+        assert answers[0] == "https://vhs.example/3"
+        assert answers[1].contains("someone may be in between")
+    }
+}
+
+test "restricted keys are left out" {
+    provide { std.sys.Host, SshNative } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodshot-ssh")?
+        let dir = tmp.path().clone()
+        defer tmp.close()?
+        SshNative.key_free(own_key("$dir/k/one")?)
+        let line = std.sys.Fs.read_text("$dir/k/one.pub")?
+        std.sys.write_text("$dir/keys", "# me\n\n$line\ncommand=\"ls\" $line\nssh-ed25519 nonsense\n")?
+        assert public_keys("$dir/keys")?.len() == 1
+    }
+}
+
+test "names from clients are made plain" {
+    assert plain_name("me") == "me"
+    assert plain_name("a\x1b[31m b\nc") == "a[31mbc"
+}

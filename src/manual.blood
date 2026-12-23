@@ -1,0 +1,213 @@
+/// The manual and the shell completions. The manual is adapted from `man.go` of charmbracelet/vhs.
+namespace bloodshot
+
+/// Sections of the manual. A line that starts with `* ` is an item of a list, and text between
+/// `%` signs is something to type.
+priv const SECTIONS: [(str, str); 7] = [
+    ("NAME", "shot - record terminal sessions from tapes"),
+    ("SYNOPSIS", "%shot% [%-pq%] [%-o% <file>] [<tape>]\n%shot new% <name>\n%shot record% [%-s% <shell>]\n%shot validate% <tape>...\n%shot themes% [%--markdown%]\n%shot publish% <gif>\n%shot serve%\n%shot manual%\n%shot completion% bash|zsh|fish"),
+    ("DESCRIPTION", """
+Bloodshot runs the commands of a tape in a real shell and records the terminal as a GIF, a video, images or text. It reads the tapes of VHS. Without a tape it reads one from the standard input.
+
+These are the commands of a tape:
+
+* %Output% <path>.(gif|webm|mp4|txt|ascii) or <directory>/
+* %Require% <program>
+* %Set% <setting> <value>
+* %Env% <name> <value>
+* %Sleep% <time>
+* %Type%[@<time>] "<string>"
+* %Ctrl%[+Alt][+Shift]+<char>
+* %Alt%+<key>
+* %Shift%+<key>
+* %Backspace%, %Delete%, %Insert%, %Enter%, %Tab%, %Space%, %Escape% [repeat]
+* %Up%, %Down%, %Left%, %Right%, %PageUp%, %PageDown% [repeat]
+* %ScrollUp%, %ScrollDown% [repeat]
+* %Hide%, %Show%
+* %Wait%[+Screen][@<timeout>] /<regexp>/
+* %Source% <path>.tape
+* %Screenshot% <path>.png
+* %Copy% "<string>"
+* %Paste%
+"""),
+    ("SETTINGS", """
+Settings go before the first other command, except TypingSpeed, which can change at any time.
+
+* Set %Shell% <string>
+* Set %FontSize% <number>
+* Set %FontFamily% <string>
+* Set %Height% <number>, or Set %Rows% <number>
+* Set %Width% <number>, or Set %Columns% <number>
+* Set %LetterSpacing% <float>
+* Set %LineHeight% <float>
+* Set %TypingSpeed% <time>
+* Set %Theme% <json|string>
+* Set %Padding% <number>
+* Set %Margin% <number>
+* Set %MarginFill% <file|#rrggbb>
+* Set %BorderRadius% <number>
+* Set %WindowBar% Colorful|ColorfulRight|Rings|RingsRight
+* Set %WindowBarSize% <number>
+* Set %Framerate% <number>
+* Set %PlaybackSpeed% <float>
+* Set %LoopOffset% <float>%%
+* Set %CursorBlink% true|false
+* Set %WaitTimeout% <time>
+* Set %WaitPattern% <regexp>
+"""),
+    ("SERVER", """
+%shot serve% plays the tapes it gets, as in "ssh -p 1976 localhost < demo.tape > demo.gif". A tape can run any command, so let in only people you trust. The environment sets it up:
+
+* %VHS_HOST%, %VHS_PORT%: where to listen. localhost and 1976 by default.
+* %VHS_KEY_PATH%: the host key, made if it does not exist. .ssh/vhs_ed25519 by default.
+* %VHS_AUTHORIZED_KEYS_PATH%: public keys, one per line, of those who may connect. Anyone may by default.
+* %VHS_UID%, %VHS_GID%: the user and group to play tapes as, if started by root.
+"""),
+    ("ENVIRONMENT", """
+* %VHS_PUBLISH%: if it is true, every GIF that is made is published.
+* %VHS_RECORD%: is true in the shell that %shot record% runs.
+* %NO_COLOR%: if it is set, messages have no color.
+"""),
+    ("CREDITS", "Bloodshot is a port of VHS by Charmbracelet, https://github.com/charmbracelet/vhs. Both are under the MIT license."),
+]
+
+/// Replaces the pairs of `%` around what is to be typed. Two in a row stand for one.
+priv fn marked(text: str, on: str, off: str) -> str {
+    let out = ""
+    let open = false
+    let parts = text.replace("%%", "\x01").split("%")
+    for i in 0..parts.len() {
+        if i > 0 {
+            open = !open
+            out.push(if open { on } else { off })
+        }
+        out.push(parts[i])
+    }
+    out.replace("\x01", "%")
+}
+
+/// The manual for a terminal.
+pub fn manual_text() -> str {
+    let lines: Vec<str> = []
+    for (title, body) in SECTIONS {
+        lines.push("\x1b[1m$title\x1b[0m")
+        for line in body.trim().split("\n") {
+            lines.push(if line == "" { "" } else { "  ${marked(line, "\x1b[1m", "\x1b[0m")}" })
+        }
+        lines.push("")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The manual as a man page.
+pub fn manual_roff(version: str) -> str {
+    let lines: Vec<str> = [".TH SHOT 1 \"2026-12-23\" \"Bloodshot $version\" \"User Commands\""]
+    for (title, body) in SECTIONS {
+        lines.push(".SH $title")
+        let rows = body.trim().split("\n")
+        for i in 0..rows.len() {
+            let line = rows[i]
+            let safe = line.replace("\\", "\\e").replace("-", "\\-")
+            if line == "" { if i + 1 < rows.len() && !rows[i + 1].starts_with("* ") { lines.push(".PP") } }
+            else if line.starts_with("* ") {
+                lines.push(".IP \\(bu 2")
+                lines.push(marked(safe[2..].clone(), "\\fB", "\\fR"))
+            } else {
+                if title == "SYNOPSIS" && !line.starts_with("%shot% ") { lines.push(".br") }
+                lines.push(marked(safe, "\\fB", "\\fR"))
+            }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv const BASH: str = r#"# Completions of shot for bash. Load them with: source <(shot completion bash)
+_shot() {
+    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} files=tape words=
+    COMPREPLY=()
+    case $prev in
+        -s|--shell) words="bash zsh fish" files= ;;
+        completion) words="bash zsh fish" files= ;;
+        publish) files=gif ;;
+        -o|--output) files='@(gif|mp4|webm)' ;;
+        *) if [[ $cur == -* ]]; then words="--output --publish --quiet --shell --help --version" files=
+           elif [[ $COMP_CWORD -eq 1 ]]; then words="new record validate themes publish serve manual completion help"; fi ;;
+    esac
+    local IFS=$'\n' f extglob
+    extglob=$(shopt -p extglob); shopt -s extglob
+    COMPREPLY=($(IFS=' '; compgen -W "$words" -- "$cur"))
+    if [[ -n $files ]]; then
+        compopt -o filenames 2>/dev/null
+        for f in $(compgen -f -- "$cur"); do
+            if [[ -d $f || $f == *.$files ]]; then COMPREPLY+=("$f"); fi
+        done
+    fi
+    eval "$extglob"
+}
+complete -F _shot shot"#
+
+priv const ZSH: str = r#"#compdef shot
+# Completions of shot for zsh. Save them as _shot in a directory of your $fpath, or load them
+# after compinit with: source <(shot completion zsh)
+_shot() {
+    local -a commands=(
+        'new:create a tape to start from'
+        'record:write a tape of what you do in a shell'
+        'validate:check tapes without running them'
+        'themes:list the themes'
+        'publish:upload a GIF to vhs.charm.sh'
+        'serve:play tapes sent over SSH'
+        'manual:show the manual'
+        'completion:write completions for a shell'
+        'help:show the usage'
+    )
+    local context state state_descr line
+    typeset -A opt_args
+    _arguments -s \
+        '*'{-o,--output}'[write this instead]:file:_files -g "*.(gif|mp4|webm)"' \
+        {-p,--publish}'[publish the GIF]' \
+        {-q,--quiet}'[print errors only]' \
+        {-s,--shell}'[the shell to record]:shell:(bash zsh fish)' \
+        {-h,--help}'[show the usage]' \
+        {-v,--version}'[show the version]' \
+        '1: :->first' '*: :->rest'
+    case $state in
+        first) _describe command commands; _files -g '*.tape' ;;
+        rest) case $words[2] in
+            validate) _files -g '*.tape' ;;
+            publish) _files -g '*.gif' ;;
+            completion) _values shell bash zsh fish ;;
+        esac ;;
+    esac
+}
+if [[ $funcstack[1] == _shot ]]; then _shot "$@"; else compdef _shot shot; fi"#
+
+priv const FISH: str = r#"# Completions of shot for fish. Load them with: shot completion fish | source
+complete -c shot -f
+complete -c shot -n __fish_use_subcommand -a new -d 'Create a tape to start from'
+complete -c shot -n __fish_use_subcommand -a record -d 'Write a tape of what you do in a shell'
+complete -c shot -n __fish_use_subcommand -a validate -d 'Check tapes without running them'
+complete -c shot -n __fish_use_subcommand -a themes -d 'List the themes'
+complete -c shot -n __fish_use_subcommand -a publish -d 'Upload a GIF to vhs.charm.sh'
+complete -c shot -n __fish_use_subcommand -a serve -d 'Play tapes sent over SSH'
+complete -c shot -n __fish_use_subcommand -a manual -d 'Show the manual'
+complete -c shot -n __fish_use_subcommand -a completion -d 'Write completions for a shell'
+complete -c shot -n __fish_use_subcommand -a '(__fish_complete_suffix .tape)'
+complete -c shot -n '__fish_seen_subcommand_from validate' -a '(__fish_complete_suffix .tape)'
+complete -c shot -n '__fish_seen_subcommand_from publish' -a '(__fish_complete_suffix .gif)'
+complete -c shot -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
+complete -c shot -s o -l output -r -F -d 'Write this instead'
+complete -c shot -s p -l publish -d 'Publish the GIF'
+complete -c shot -s q -l quiet -d 'Print errors only'
+complete -c shot -s s -l shell -x -a 'bash zsh fish' -d 'The shell to record'
+complete -c shot -s h -l help -d 'Show the usage'
+complete -c shot -s v -l version -d 'Show the version'"#
+
+pub fn completion_for(shell: str) -> Option<str> {
+    match shell {
+        "bash" => .Some(BASH),
+        "zsh" => .Some(ZSH),
+        "fish" => .Some(FISH),
+        _ => .None,
+    }
+}

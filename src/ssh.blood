@@ -1,0 +1,523 @@
+/// `shot publish`, which sends a GIF to vhs.charm.sh, and `shot serve`, which plays the tapes sent
+/// to it over SSH. They follow `publish.go` and `serve.go` of charmbracelet/vhs.
+namespace bloodshot
+
+pub bundle Wire = { SshNative, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals }
+
+// Values of enums in libssh.h and server.h.
+priv const OPT_HOST: i32 = 0
+priv const OPT_PORT_STR: i32 = 2
+priv const OPT_USER: i32 = 4
+priv const OPT_KNOWN_HOSTS: i32 = 8
+priv const OPT_TIMEOUT: i32 = 9
+priv const OPT_GLOBAL_KNOWN_HOSTS: i32 = 35
+priv const OPT_PROCESS_CONFIG: i32 = 38
+priv const BIND_HOST_KEY: i32 = 3
+priv const BIND_PROCESS_CONFIG: i32 = 19
+priv const KEY_ED25519: i32 = 5
+priv const AUTH_NONE: i32 = 1
+priv const AUTH_PUBLIC_KEY: i32 = 4
+
+/// The largest tape the server takes.
+priv const MAX_TAPE: u64 = 16 << 20
+/// How long sessions may take to end once the server is asked to stop.
+priv const STOP_TIMEOUT: u64 = 30_000_000_000
+
+priv fn c_text(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out.push_bytes([0u8])
+    out
+}
+
+/// A copy of a C string, cut off at 1 KB.
+priv fn text_at(address: u64) -> str needs { SshNative } {
+    if address == 0 { return "" }
+    let room = [0u8 for _ in 0..1024]
+    let n = std.num.min(SshNative.copy_text(mut room, address, 1024), 1023)
+    std.bytes.to_str(room[0..n]) ?? "?"
+}
+
+/// Loads the private key at `path`, making it and its `.pub` first if there is none.
+priv fn own_key(path: str) -> u64 needs { SshNative, std.sys.Fs } fails { Fault } {
+    let key: u64 = 0
+    if std.sys.Fs.exists(path) ?? false {
+        if SshNative.key_load(c_text(path), 0, 0, 0, mut key) != 0 { fail Fault { msg: "could not read the SSH key $path" } }
+        return key
+    }
+    let dir = std.path.parent(path) ?? ""
+    if dir != "" && !(std.sys.Fs.exists(dir) ?? false) {
+        let above = std.path.parent(dir) ?? ""
+        try {
+            if above != "" { std.sys.Fs.make_dir_all(above)? }
+            std.sys.Fs.create_dir_mode(dir, 0o700)?
+        } catch { _ => fail Fault { msg: "could not create the directory $dir" } }
+    }
+    if SshNative.key_generate(KEY_ED25519, 0, mut key) != 0 { fail Fault { msg: "could not make an SSH key" } }
+    // Only we may read the key, from the moment there is a file.
+    let mask = SshNative.umask(0o077)
+    defer { let _ = SshNative.umask(mask) }
+    if SshNative.key_save(key, 0, 0, 0, c_text(path)) != 0 || SshNative.key_save_public(key, c_text("$path.pub")) != 0 {
+        SshNative.key_free(key)
+        fail Fault { msg: "could not write the SSH key $path" }
+    }
+    key
+}
+
+/// The keys of an `authorized_keys` file. Options before a key are not supported, so a line with
+/// any is left out rather than let in without its restrictions.
+priv fn public_keys(path: str) -> Vec<u64> needs { SshNative, std.sys.Fs } fails { Fault } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail Fault { msg: "could not read $path" } }
+    let keys: Vec<u64> = []
+    for line in text.split("\n") {
+        let words = [w.clone() for w in line.trim().replace("\t", " ").split(" ") if w != ""]
+        if words.len() < 2 || words[0].starts_with("#") { continue }
+        let kind = SshNative.key_type_named(c_text(words[0]))
+        let key: u64 = 0
+        if kind > 0 && SshNative.key_parse_public(c_text(words[1]), kind, mut key) == 0 { keys.push(key) }
+    }
+    keys
+}
+
+// Publishing
+
+pub struct Host {
+    pub name: str,
+    pub port: u16,
+}
+
+pub fn charm() -> Host { Host { name: "ghost.charm.sh", port: 22 } }
+
+/// Where our key and the known host keys are kept.
+priv fn data_dir() -> str needs { std.sys.Env } fails { Fault } {
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(dir) { return std.path.join(dir, "bloodshot") }
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail Fault { msg: "HOME is not set" }
+    std.path.join(home, if std.os.target() is .MacOs { "Library/Application Support/bloodshot" } else { ".local/share/bloodshot" })
+}
+
+priv fn exchange(s: u64, key: u64, known_hosts: str, bytes: [u8]) -> str needs { SshNative } fails { Fault } {
+    if SshNative.connect(s) != 0 { fail Fault { msg: "could not connect: ${text_at(SshNative.get_error(s))}" } }
+    match SshNative.is_known_server(s) {
+        1 => {},
+        // Not seen before: remember it, as `ssh` does.
+        0 | -1 => {
+            if SshNative.update_known_hosts(s) != 0 { fail Fault { msg: "could not write $known_hosts" } }
+        },
+        2 | 3 => fail Fault { msg: "the server's key is not the one in $known_hosts: someone may be in between" },
+        _ => fail Fault { msg: "could not check the server's key: ${text_at(SshNative.get_error(s))}" },
+    }
+    if SshNative.userauth_publickey(s, 0, key) != 0 { fail Fault { msg: "the server refused our key" } }
+    let c = SshNative.channel_new(s)
+    if c == 0 { fail Fault { msg: "could not open a channel" } }
+    defer SshNative.channel_free(c)
+    if SshNative.channel_open(c) != 0 || SshNative.channel_exec(c, c_text("")) != 0 {
+        fail Fault { msg: "the server refused the upload: ${text_at(SshNative.get_error(s))}" }
+    }
+    if !send(c, bytes, false) { fail Fault { msg: "the connection broke during the upload" } }
+    let _ = SshNative.channel_send_eof(c)
+    let answer = receive(c, 1 << 20)?
+    answer.to_str() ?? fail Fault { msg: "the server's answer is not text" }
+}
+
+/// Uploads a GIF and returns its address.
+pub fn publish(path: str, host: Host, dir: str) -> str needs { SshNative, std.sys.Fs } fails { Fault } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail Fault { msg: "could not read $path" } }
+    let key = own_key(std.path.join(dir, "shot_ed25519"))?
+    defer SshNative.key_free(key)
+    let known_hosts = std.path.join(dir, "known_hosts")
+    let s = SshNative.session_new()
+    defer SshNative.session_free(s)
+    // Only what is set here counts, not the user's own SSH configuration.
+    let _ = SshNative.options_set(s, OPT_PROCESS_CONFIG, [0u8])
+    let _ = SshNative.options_set(s, OPT_HOST, c_text(host.name))
+    let _ = SshNative.options_set(s, OPT_PORT_STR, c_text("${host.port}"))
+    let _ = SshNative.options_set(s, OPT_USER, c_text("vhs"))
+    let _ = SshNative.options_set(s, OPT_KNOWN_HOSTS, c_text(known_hosts))
+    let _ = SshNative.options_set(s, OPT_GLOBAL_KNOWN_HOSTS, c_text("/dev/null"))
+    let _ = SshNative.options_set(s, OPT_TIMEOUT, [30u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    let answer = exchange(s, key, known_hosts, bytes)?
+    SshNative.disconnect(s)
+    let url = answer.trim().clone()
+    if url == "" { fail Fault { msg: "the server sent no address back" } }
+    url
+}
+
+/// Publishes a GIF to vhs.charm.sh and prints its address, with ways to share it if someone is
+/// there to read them.
+pub fn share(path: str, quiet: bool, color: bool) needs { SshNative, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Fault } {
+    if !path.ends_with(".gif") {
+        fail Fault { msg: if path.ends_with(".tape") { "publish needs a GIF file; to make and publish one, run: shot --publish $path" } else { "publish needs a GIF file" } }
+    }
+    let log = Log { quiet: quiet || !std.sys.Stdio.is_tty(1), color }
+    log.line(log.paint("90", "Publishing $path to vhs.charm.sh..."))
+    let url = publish(path, charm(), data_dir()?)?
+    log.line(log.paint("90", "\n  Share your GIF with Markdown:"))
+    log.line("  ![Made with VHS]($url)")
+    log.line(log.paint("90", "\n  Or HTML:"))
+    log.line("  <img src=\"$url\" alt=\"Made with VHS\">")
+    log.line(log.paint("90", "\n  Or link to it:"))
+    Log { quiet: false, color: false }.line(url)
+}
+
+// Serving
+
+struct Config {
+    host: str,
+    port: u16,
+    uid: u32,
+    gid: u32,
+    key: str,
+    authorized_keys: str,
+}
+
+priv fn number_from(name: str, fallback: u64, max: u64) -> u64 needs { std.sys.Env } fails { Fault } {
+    let text = std.sys.Env.var_non_empty(name) ?? return fallback
+    let n = std.num.parse_u64(text) ?? fail Fault { msg: "$name is not a number: $text" }
+    if n > max { fail Fault { msg: "$name is too large: $text" } }
+    n
+}
+
+priv fn read_config() -> Config needs { std.sys.Env } fails { Fault } {
+    Config {
+        host: std.sys.Env.var("VHS_HOST") ?? "localhost",
+        port: number_from("VHS_PORT", 1976, 65535)?.to_u16(),
+        uid: number_from("VHS_UID", 0, 0xffff_fffe)?.to_u32(),
+        gid: number_from("VHS_GID", 0, 0xffff_fffe)?.to_u32(),
+        key: std.sys.Env.var_non_empty("VHS_KEY_PATH") ?? ".ssh/vhs_ed25519",
+        authorized_keys: std.sys.Env.var("VHS_AUTHORIZED_KEYS_PATH") ?? "",
+    }
+}
+
+priv fn note(text: str) needs { std.sys.Stdio } { Log { quiet: false, color: false }.line(text) }
+
+priv fn address_of(c: Config) -> std.sys.SocketAddr needs { std.sys.Dns } fails { Fault } {
+    if c.host == "" { return .V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: c.port } }
+    try { return std.sys.SocketAddr.from_ip(std.sys.IpAddr.parse(c.host)?, c.port) } catch { _ => {} }
+    let found = try { std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(c.host)?, c.port)? } catch {
+        _ => fail Fault { msg: "could not find the host ${c.host}" },
+    }
+    for a in found { if a.is_v4() { return a } }
+    for a in found { return a }
+    fail Fault { msg: "could not find the host ${c.host}" }
+}
+
+priv fn is_loopback(a: std.sys.SocketAddr) -> bool {
+    match a {
+        .V4 { ip, .. } => ip.octets()[0] == 127,
+        .V6 { .. } => a.ip() == std.sys.SocketAddr.localhost_v6(0).ip(),
+    }
+}
+
+/// Starts a process of our own for a connection, which finds the socket as its standard input. So
+/// sessions run side by side, and one that goes wrong takes no other with it.
+priv fn start_connection(program: str, conn: std.os.Fd, idle: std.os.Fd) -> std.sys.IoChild needs { SshNative, std.sys.Process } fails { std.sys.IoError } {
+    let _ = SshNative.dup2(conn.borrow().raw_fd(), 0)
+    // This copy must go, or the connection would stay open for as long as we run.
+    defer { let _ = SshNative.dup2(idle.borrow().raw_fd(), 0) }
+    let cmd = std.sys.command(program)
+    cmd.args = ["serve-connection"]
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+/// Drops the sessions that have ended.
+priv fn reap(mut sessions: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    let i: u64 = 0
+    while i < sessions.len() {
+        let ended = try { sessions[i].try_wait()?.is_some() } catch { _ => true }
+        if ended { try { std.sys.IoChild.abort(sessions.swap_remove(i)?) } catch { _ => {} } } else { i += 1 }
+    }
+}
+
+/// Starts a session for each connection until a signal comes.
+priv fn accept_all(mut sessions: Vec<std.sys.IoChild>, program: str, listener: std.os.Fd, idle: std.os.Fd, watcher: std.sys.SignalWatcher, mut poller: std.sys.Poller) needs { Wire, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let events: Vec<std.sys.PollEvent> = []
+    while std.sys.Signals.try_recv(watcher)?.is_none() {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(100 * NS_PER_MS))?
+        reap(mut sessions)
+        if events.is_empty() { continue }
+        // A client that is gone again, or a process that cannot start, is no reason to stop.
+        try {
+            let conn = std.sys.Net.accept(listener)?
+            defer std.os.close_quiet(move conn)
+            sessions.push(start_connection(program, conn, idle)?)
+        } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("shot: could not start a session") }
+    }
+}
+
+/// Gives the sessions time to end, and then ends them.
+priv fn stop_all(move sessions: Vec<std.sys.IoChild>) needs { Wire } {
+    let deadline = std.sys.Clock.now() + STOP_TIMEOUT
+    while !sessions.is_empty() && std.sys.Clock.now() < deadline {
+        reap(mut sessions)
+        std.sys.Clock.sleep(std.time.nanos(50 * NS_PER_MS))
+    }
+    if !sessions.is_empty() {
+        for s in sessions { try { std.sys.Process.kill(s.pid().to_u64(), 15)? } catch { _ => {} } }
+        std.sys.Clock.sleep(std.time.nanos(NS_PER_SEC))
+    }
+    for s in move sessions { std.sys.IoChild.abort(move s) }
+}
+
+pub fn serve() needs { Wire, std.sys.Net, std.sys.Dns, std.sys.Poll } fails { Fault } {
+    let c = read_config()?
+    SshNative.key_free(own_key(c.key)?)
+    if c.authorized_keys != "" && public_keys(c.authorized_keys)?.is_empty() {
+        fail Fault { msg: "there are no keys in ${c.authorized_keys}" }
+    }
+    let program = try { std.sys.Process.self_path()? } catch { _ => fail Fault { msg: "could not find shot itself" } }
+    let address = address_of(c)?
+    let place = "${if c.host == "" { "0.0.0.0" } else { c.host.clone() }}:${c.port}"
+    try {
+        let idle = std.sys.Fs.open("/dev/null", .Read)?
+        defer std.sys.Fs.close_quiet(move idle)
+        let listener = std.sys.Net.listen(address, std.sys.ListenOptions {})?
+        defer std.os.close_quiet(move listener)
+        let watcher = std.sys.Signals.open([.Int, .Term])?
+        defer { try { std.sys.Signals.close(move watcher)? } catch { _ => {} } }
+        let poller = std.sys.Poll.open()?
+        defer { try { std.sys.Poll.close(mut poller)? } catch { _ => {} } }
+        std.sys.Poll.register(mut poller, listener.borrow().raw_fd(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+
+        note("Starting SSH server on $place")
+        if c.authorized_keys == "" && !is_loopback(address) {
+            std.sys.Stdio.eprintln("WARN: anyone who can reach $place can run commands here. Set VHS_AUTHORIZED_KEYS_PATH to let in only some.")
+        }
+        let sessions: Vec<std.sys.IoChild> = []
+        let trouble = try { accept_all(mut sessions, program, listener, idle, watcher, mut poller)?; false } catch { _ => true }
+        note("Stopping SSH server")
+        stop_all(move sessions)
+        if trouble { fail Fault { msg: "the server had to stop: it can take no more connections" } }
+    } catch {
+        Fault { msg } => fail Fault { msg },
+        std.sys.IoError { .. } => fail Fault { msg: "could not listen on $place" },
+    }
+}
+
+/// Sends all bytes, and tells whether the other side was there to take them.
+priv fn send(channel: u64, bytes: [u8], as_error: bool) -> bool needs { SshNative } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let part = bytes[at..std.num.min(at + 32768, bytes.len())]
+        let n = if as_error { SshNative.channel_write_err(channel, part, part.len().to_u32()) }
+            else { SshNative.channel_write(channel, part, part.len().to_u32()) }
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+/// Reads until the other side has sent everything.
+priv fn receive(channel: u64, max: u64) -> std.bytes.Bytes needs { SshNative } fails { Fault } {
+    let all = std.bytes.Bytes.new()
+    let room = [0u8 for _ in 0..32768]
+    loop {
+        let n = SshNative.channel_read(channel, mut room, 32768, 0)
+        if n < 0 { fail Fault { msg: "the connection broke" } }
+        if n == 0 { return all }
+        all.push_bytes(room[0..n.to_u64()])
+        if all.len() > max { fail Fault { msg: "too much input" } }
+    }
+}
+
+/// Lets a client in, and returns its channel once it asks for a shell or a command, with whether it
+/// wants a terminal. Without `allowed`, anyone may come in.
+priv fn welcome(s: u64, allowed: Option<Vec<u64>>, mut user: str) -> Option<(u64, bool)> needs { SshNative } {
+    let methods = if allowed.is_some() { AUTH_PUBLIC_KEY } else { AUTH_NONE | AUTH_PUBLIC_KEY }
+    let inside = false
+    let channel: u64 = 0
+    let terminal = false
+    loop {
+        let m = SshNative.message_get(s)
+        if m == 0 { return .None }
+        defer SshNative.message_free(m)
+        let kind = SshNative.message_subtype(m)
+        match SshNative.message_type(m) {
+            // Authentication
+            1 => {
+                let ok = if allowed is .Some(keys) {
+                    let known = false
+                    if kind == AUTH_PUBLIC_KEY {
+                        let key = SshNative.auth_pubkey(m)
+                        for k in keys { if key != 0 && SshNative.key_cmp(k, key, 0) == 0 { known = true } }
+                    }
+                    known
+                } else { kind == AUTH_NONE || kind == AUTH_PUBLIC_KEY }
+                if ok {
+                    // A client may first ask whether a key would do. Only a signature lets it in.
+                    let state = if kind == AUTH_PUBLIC_KEY { SshNative.auth_pubkey_state(m) } else { 1 }
+                    if state == 1 {
+                        user = text_at(SshNative.auth_user(m))
+                        inside = SshNative.auth_success(m, 0) == 0
+                        continue
+                    }
+                    if state == 0 {
+                        let _ = SshNative.auth_pubkey_ok(m)
+                        continue
+                    }
+                }
+                let _ = SshNative.auth_set_methods(m, methods)
+            },
+            // Opening a channel, of which there is one for a session.
+            2 => {
+                if inside && kind == 1 && channel == 0 {
+                    channel = SshNative.open_accept(m)
+                    if channel != 0 { continue }
+                }
+            },
+            // Requests on it
+            3 => {
+                if channel != 0 && kind is 1 | 2 | 3 | 4 {
+                    let _ = SshNative.request_success(m)
+                    if kind == 1 { terminal = true }
+                    if kind is 2 | 3 { return .Some((channel, terminal)) }
+                    continue
+                }
+            },
+            _ => {},
+        }
+        let _ = SshNative.message_reply_default(m)
+    }
+}
+
+/// The kind of video a tape asks for. The first of MP4, WebM and GIF wins, as in VHS.
+priv fn wanted_video(src: str) -> str needs { std.sys.Fs } {
+    let o = Outputs {}
+    for c in parse_tape(src).commands { if c.kind == .Output { o.set(c.options, c.args) } }
+    if o.mp4 != "" { ".mp4" } else if o.webm != "" { ".webm" } else { ".gif" }
+}
+
+/// Whether the client has hung up.
+priv fn is_gone(s: u64, channel: u64) -> bool needs { SshNative } {
+    SshNative.handle_packets(s) == -1 || SshNative.is_connected(s) == 0 || SshNative.channel_is_closed(channel) != 0
+}
+
+/// Gives the player its tape and passes on what it says until it ends. Tells whether all went well.
+priv fn attend(mut player: std.sys.IoChild, s: u64, channel: u64, src: [u8], watcher: std.sys.SignalWatcher) -> bool needs { SshNative, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    // If it stops reading, its exit status tells.
+    try { player.write_all(src)? } catch { _ => {} }
+    player.close_stdin()
+    let said = std.bytes.Bytes.new()
+    let stopping = false
+    loop {
+        said.clear()
+        let _ = player.read_stdout_within(mut said, 50 * NS_PER_MS) ?? 0
+        if said.len() > 0 { let _ = send(channel, said, true) }
+        let gone = is_gone(s, channel)
+        if !stopping && (gone || std.sys.Signals.try_recv(watcher)?.is_some()) {
+            stopping = true
+            try { std.sys.Process.kill(player.pid().to_u64(), 15)? } catch { _ => {} }
+        }
+        if said.len() == 0 {
+            if player.try_wait()? is .Some(ending) { return ending == std.sys.Exit.Code { code: 0 } && !stopping }
+        }
+    }
+}
+
+/// Plays the tape in another process, which is stopped if the client goes away, and sends back
+/// what it says and then the video.
+priv fn play_for(s: u64, channel: u64, src: std.bytes.Bytes) needs { Wire } fails { Fault } {
+    let dir = make_scratch()?
+    defer { try { std.sys.Fs.remove_tree(dir)? } catch { _ => {} } }
+    let text = src.to_str() ?? fail Fault { msg: "the tape is not UTF-8 text" }
+    if text.trim() == "" { fail Fault { msg: "no input provided" } }
+    let video = "$dir/tape${wanted_video(text)}"
+    let ok = try {
+        let watcher = std.sys.Signals.open([.Int, .Term])?
+        defer { try { std.sys.Signals.close(move watcher)? } catch { _ => {} } }
+        let cmd = std.sys.command(std.sys.Process.self_path()?)
+        cmd.args = ["--output", video.clone(), "-"]
+        let player = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+        })?
+        let played = attend(mut player, s, channel, src, watcher) ?? false
+        std.sys.IoChild.abort(move player)
+        played
+    } catch { _ => false }
+    if !ok { fail Fault { msg: "recording failed" } }
+    let bytes = try { std.sys.Fs.read(video)? } catch { _ => fail Fault { msg: "the tape made no video" } }
+    if !send(channel, bytes, false) { fail Fault { msg: "the connection broke" } }
+}
+
+/// Printable, whatever a client calls itself.
+priv fn plain_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() { if c > 0x20 && c < 0x7f && out.len() < 64 { out.push(char_text(c)) } }
+    out
+}
+
+/// A connection from a client.
+@derive(Copy)
+pub struct Link {
+    priv b: u64,
+    priv s: u64,
+}
+
+/// Makes a session of an accepted socket, and loads the host key. Nothing is read from it yet.
+pub fn Link.adopt(socket: i32, key: str) -> Link needs { SshNative } fails { Fault } {
+    let link = Link { b: SshNative.bind_new(), s: SshNative.session_new() }
+    let _ = SshNative.bind_options_set(link.b, BIND_PROCESS_CONFIG, [0u8])
+    let ok = SshNative.bind_options_set(link.b, BIND_HOST_KEY, c_text(key)) == 0
+        && SshNative.bind_accept_fd(link.b, link.s, socket) == 0
+    if !ok {
+        link.free()
+        fail Fault { msg: "could not take the connection with the SSH key $key" }
+    }
+    link
+}
+
+pub fn Link.free(l: Link) needs { SshNative } {
+    SshNative.disconnect(l.s)
+    SshNative.session_free(l.s)
+    SshNative.bind_free(l.b)
+}
+
+/// Greets the client and waits for it to ask for a shell or command.
+pub fn Link.open(l: Link, allowed: Option<Vec<u64>>, mut user: str) -> Option<(u64, bool)> needs { SshNative } {
+    SshNative.set_auth_methods(l.s, if allowed.is_some() { AUTH_PUBLIC_KEY } else { AUTH_NONE | AUTH_PUBLIC_KEY })
+    if SshNative.handle_key_exchange(l.s) != 0 { return .None }
+    welcome(l.s, allowed, mut user)
+}
+
+/// Ends the session, once the client has everything.
+pub fn Link.finish(l: Link, channel: u64, status: i32) needs { SshNative, std.sys.Clock } {
+    let _ = SshNative.channel_send_eof(channel)
+    let _ = SshNative.channel_send_status(channel, status)
+    let _ = SshNative.channel_close(channel)
+    let _ = SshNative.flush(l.s, 10_000)
+    let deadline = std.sys.Clock.now() + 2 * NS_PER_SEC
+    while SshNative.handle_packets(l.s) != -1 && SshNative.is_connected(l.s) != 0 && std.sys.Clock.now() < deadline {
+        std.sys.Clock.sleep(std.time.nanos(10 * NS_PER_MS))
+    }
+}
+
+/// Serves the one connection that `serve` has made our standard input.
+pub fn serve_connection() needs { Wire } fails { Fault } {
+    let c = read_config()?
+    let allowed: Option<Vec<u64>> = if c.authorized_keys == "" { .None } else { .Some(public_keys(c.authorized_keys)?) }
+    let link = Link.adopt(0, c.key)?
+    defer link.free()
+    // Nothing the client has sent is read before the privileges are gone.
+    if c.uid != 0 && c.gid != 0 {
+        if SshNative.geteuid() == 0 && SshNative.setgroups(1, [c.gid]) != 0 { fail Fault { msg: "could not drop the groups" } }
+        if SshNative.setgid(c.gid) != 0 { fail Fault { msg: "could not change to group ${c.gid}" } }
+        if SshNative.setuid(c.uid) != 0 { fail Fault { msg: "could not change to user ${c.uid}" } }
+    }
+    let user = ""
+    let (channel, terminal) = link.open(allowed, mut user) ?? return
+    let name = plain_name(user)
+    let since = std.sys.Clock.now()
+    note("$name connected")
+    let status = try {
+        if terminal { fail Fault { msg: "PTY is not supported" } }
+        play_for(link.s, channel, receive(channel, MAX_TAPE)?)?
+        0
+    } catch { Fault { msg } => {
+        let _ = send(channel, std.bytes.of_str("$msg\n"), true)
+        1
+    } }
+    link.finish(channel, status)
+    note("$name disconnected after ${(std.sys.Clock.now() - since) / NS_PER_MS} ms, status $status")
+}

@@ -1,0 +1,69 @@
+/// The functions of libssh that `serve` and `publish` use. Objects are held as raw addresses,
+/// which stay inside `ssh.blood`. Strings end in a NUL.
+namespace bloodshot
+
+pub shareable extern service SshNative {
+    fn session_new() -> u64 = "ssh_new";
+    fn session_free(s: u64) = "ssh_free";
+    fn options_set(s: u64, option: i32, @ptr value: [u8]) -> i32 = "ssh_options_set";
+    fn connect(s: u64) -> i32 = "ssh_connect";
+    fn disconnect(s: u64) = "ssh_disconnect";
+    fn is_connected(s: u64) -> i32 = "ssh_is_connected";
+    fn get_error(s: u64) -> u64 = "ssh_get_error";
+    /// Handles what has arrived, without waiting for more.
+    fn handle_packets(s: u64) -> i32 = "ssh_execute_message_callbacks";
+    fn flush(s: u64, timeout_ms: i32) -> i32 = "ssh_blocking_flush";
+    fn is_known_server(s: u64) -> i32 = "ssh_session_is_known_server";
+    fn update_known_hosts(s: u64) -> i32 = "ssh_session_update_known_hosts";
+    fn userauth_publickey(s: u64, user: u64, key: u64) -> i32 = "ssh_userauth_publickey";
+
+    fn bind_new() -> u64 = "ssh_bind_new";
+    fn bind_free(b: u64) = "ssh_bind_free";
+    fn bind_options_set(b: u64, option: i32, @ptr value: [u8]) -> i32 = "ssh_bind_options_set";
+    fn bind_accept_fd(b: u64, s: u64, fd: i32) -> i32 = "ssh_bind_accept_fd";
+    fn set_auth_methods(s: u64, methods: i32) = "ssh_set_auth_methods";
+    fn handle_key_exchange(s: u64) -> i32 = "ssh_handle_key_exchange";
+
+    fn message_get(s: u64) -> u64 = "ssh_message_get";
+    fn message_free(m: u64) = "ssh_message_free";
+    fn message_type(m: u64) -> i32 = "ssh_message_type";
+    fn message_subtype(m: u64) -> i32 = "ssh_message_subtype";
+    fn message_reply_default(m: u64) -> i32 = "ssh_message_reply_default";
+    fn auth_user(m: u64) -> u64 = "ssh_message_auth_user";
+    fn auth_pubkey(m: u64) -> u64 = "ssh_message_auth_pubkey";
+    fn auth_pubkey_state(m: u64) -> i32 = "ssh_message_auth_publickey_state";
+    fn auth_pubkey_ok(m: u64) -> i32 = "ssh_message_auth_reply_pk_ok_simple";
+    fn auth_success(m: u64, partial: i32) -> i32 = "ssh_message_auth_reply_success";
+    fn auth_set_methods(m: u64, methods: i32) -> i32 = "ssh_message_auth_set_methods";
+    fn open_accept(m: u64) -> u64 = "ssh_message_channel_request_open_reply_accept";
+    fn request_success(m: u64) -> i32 = "ssh_message_channel_request_reply_success";
+
+    fn channel_new(s: u64) -> u64 = "ssh_channel_new";
+    fn channel_free(c: u64) = "ssh_channel_free";
+    fn channel_open(c: u64) -> i32 = "ssh_channel_open_session";
+    fn channel_exec(c: u64, @ptr command: [u8]) -> i32 = "ssh_channel_request_exec";
+    fn channel_read(c: u64, @ptr mut to: [u8], count: u32, from_stderr: i32) -> i32 = "ssh_channel_read";
+    fn channel_write(c: u64, @ptr bytes: [u8], count: u32) -> i32 = "ssh_channel_write";
+    fn channel_write_err(c: u64, @ptr bytes: [u8], count: u32) -> i32 = "ssh_channel_write_stderr";
+    fn channel_is_closed(c: u64) -> i32 = "ssh_channel_is_closed";
+    fn channel_send_eof(c: u64) -> i32 = "ssh_channel_send_eof";
+    fn channel_send_status(c: u64, status: i32) -> i32 = "ssh_channel_request_send_exit_status";
+    fn channel_close(c: u64) -> i32 = "ssh_channel_close";
+
+    fn key_generate(kind: i32, context: u64, mut key: u64) -> i32 = "ssh_pki_generate_key";
+    fn key_free(key: u64) = "ssh_key_free";
+    fn key_cmp(a: u64, b: u64, what: i32) -> i32 = "ssh_key_cmp";
+    fn key_load(@ptr path: [u8], passphrase: u64, ask: u64, data: u64, mut key: u64) -> i32 = "ssh_pki_import_privkey_file";
+    fn key_save(key: u64, passphrase: u64, ask: u64, data: u64, @ptr path: [u8]) -> i32 = "ssh_pki_export_privkey_file";
+    fn key_save_public(key: u64, @ptr path: [u8]) -> i32 = "ssh_pki_export_pubkey_file";
+    fn key_type_named(@ptr name: [u8]) -> i32 = "ssh_key_type_from_name";
+    fn key_parse_public(@ptr base64: [u8], kind: i32, mut key: u64) -> i32 = "ssh_pki_import_pubkey_base64";
+
+    fn copy_text(@ptr mut to: [u8], from: u64, size: u64) -> u64 = "g_strlcpy";
+    fn dup2(from: i32, to: i32) -> i32 = "dup2";
+    fn setgid(id: u32) -> i32 = "setgid";
+    fn setuid(id: u32) -> i32 = "setuid";
+    fn umask(mode: u16) -> u16 = "umask";
+    fn geteuid() -> u32 = "geteuid";
+    fn setgroups(count: i32, @ptr ids: [u32]) -> i32 = "setgroups";
+}

@@ -30,8 +30,8 @@ test "a tape becomes a gif, a video, frames, a screenshot and text" {
         defer tmp.close()?
         let src = "Output \"$dir/a.gif\"\nOutput \"$dir/a.mp4\"\nOutput \"$dir/a.txt\"\nOutput \"$dir/frames/\"\nSet Width 501\nSet Height 300\nSet Padding 20\nSet Margin 10\nSet MarginFill \"#6b50ff\"\nSet TypingSpeed 10ms\nEnv HOME \"$dir\"\nHide\nType \"clear\"\nEnter\nSleep 200ms\nShow\nType \"printf '\\e[48;2;0;200;0m    \\e[0m\\n'\"\nEnter\nWait\nScreenshot \"$dir/a.png\"\nSleep 200ms"
         let tape = parse_tape(src)
-        let outcome = try { play(tape.commands, [], Log { quiet: true, color: false })?; "" } catch { Fault { msg } => msg }
-        assert outcome == ""
+        let outcome = try { play(tape.commands, [], Log { quiet: true, color: false })? } catch { Fault { msg } => msg }
+        assert outcome == "$dir/a.gif"
 
         // Four cells of green background, whatever the size of the font.
         let still = load("$dir/a.png")?

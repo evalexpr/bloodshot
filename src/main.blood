@@ -10,12 +10,19 @@ Usage:
   shot <file>             run a tape and make its outputs
   shot < <file>           the same, from standard input
   shot new <name>         create a tape to start from
+  shot record             write a tape of what you do in a shell to standard output
   shot validate <file>... check tapes without running them
   shot themes             list the themes
+  shot publish <gif>      upload a GIF to vhs.charm.sh, where anyone with its address can see it
+  shot serve              play tapes sent over SSH
+  shot manual             show the manual, or write it as a man page if piped
+  shot completion <shell> write completions for bash, zsh or fish
 
 Options:
   -o, --output <file>     write this .gif, .mp4 or .webm instead of the tape's (repeatable)
-  -q, --quiet             print errors only
+  -p, --publish           publish the GIF once it is made
+  -q, --quiet             print errors only, and the address if publishing
+  -s, --shell <shell>     the shell to record, instead of yours
   -h, --help              show this help
   -v, --version           show the version
 """
@@ -78,7 +85,7 @@ priv fn read_tape(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { 
     bytes.to_str() ?? fail Fault { msg: "the tape is not UTF-8 text" }
 }
 
-priv fn run_tape(path: str, outputs: Vec<str>, quiet: bool) needs { Studio } fails { Fault } {
+priv fn run_tape(path: str, outputs: Vec<str>, quiet: bool, publishing: bool) needs { Studio, SshNative } fails { Fault } {
     let src = read_tape(path)?
     if src == "" { fail Fault { msg: "no input provided" } }
     for output in outputs {
@@ -95,7 +102,8 @@ priv fn run_tape(path: str, outputs: Vec<str>, quiet: bool) needs { Studio } fai
     }
     if tape.commands.is_empty() { fail Fault { msg: "the tape has no commands" } }
     if path != "-" { log.line(log.paint("90", "File: $path")) }
-    play(tape.commands, outputs, log)?
+    let gif = play(tape.commands, outputs, log)?
+    if (publishing || std.sys.Env.var("VHS_PUBLISH") == .Some("true")) && gif != "" { share(gif, quiet, !plain)? }
 }
 
 priv fn validate(paths: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
@@ -127,10 +135,13 @@ priv fn new_tape(paths: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Fa
     complain("Created $file")
 }
 
-priv fn run(args: Vec<str>) needs { Studio } fails { Fault } {
+priv fn run(args: Vec<str>) needs { Studio, Recorder, Wire, std.sys.Net, std.sys.Dns } fails { Fault } {
     let outputs: Vec<str> = []
     let words: Vec<str> = []
     let quiet = false
+    let publishing = false
+    let markdown = false
+    let shell = std.path.file_name(std.sys.Env.var_non_empty("SHELL") ?? "bash") ?? "bash"
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i].clone()
@@ -147,7 +158,19 @@ priv fn run(args: Vec<str>) needs { Studio } fails { Fault } {
             for path in list.split(",") { outputs.push(path.clone()) }
             continue
         }
+        if arg.starts_with("--shell=") {
+            shell = arg[8..].clone()
+            continue
+        }
+        if arg is "-s" | "--shell" {
+            if i >= args.len() { fail Fault { msg: "$arg needs a shell" } }
+            shell = args[i].clone()
+            i += 1
+            continue
+        }
         match arg {
+            "-p" | "--publish" => { publishing = true },
+            "--markdown" => { markdown = true },
             "-q" | "--quiet" => { quiet = true },
             "-h" | "--help" => {
                 Log { quiet: false, color: false }.line(USAGE.trim())
@@ -171,20 +194,36 @@ priv fn run(args: Vec<str>) needs { Studio } fails { Fault } {
         words.push("-")
     }
     let rest = [w.clone() for w in words[1..]]
+    let plain = Log { quiet: false, color: false }
     match words[0] {
-        "themes" => { for name in theme_names() { Log { quiet: false, color: false }.line(name) } },
+        "themes" => {
+            if markdown { plain.line("# Themes\n") }
+            for name in theme_names() { plain.line(if markdown { "* `$name`" } else { name.clone() }) }
+        },
         "validate" => validate(rest)?,
         "new" => new_tape(rest)?,
-        "record" | "serve" | "publish" | "man" => fail Fault { msg: "shot has no ${words[0]} command; see the README" },
+        "record" => record_tape(shell)?,
+        "publish" => {
+            if rest.len() != 1 { fail Fault { msg: "publish needs one GIF file" } }
+            share(rest[0], quiet, std.sys.Env.var_non_empty("NO_COLOR").is_none())?
+        },
+        "serve" => serve()?,
+        "serve-connection" => serve_connection()?,
+        "manual" | "man" => plain.line(if std.sys.Stdio.is_tty(1) { manual_text() } else { manual_roff(VERSION) }),
+        "completion" => {
+            if rest.len() != 1 { fail Fault { msg: "completion needs a shell: bash, zsh or fish" } }
+            plain.line(completion_for(rest[0]) ?? fail Fault { msg: "there are completions for bash, zsh and fish, but not for ${rest[0]}" })
+        },
+        "help" => plain.line(USAGE.trim()),
         _ => {
             if !rest.is_empty() { fail Fault { msg: "shot runs one tape at a time" } }
-            run_tape(words[0], outputs, quiet)?
+            run_tape(words[0], outputs, quiet, publishing)?
         },
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks, Native } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks, Native, SshNative } {
         let args = std.os.args()
         try {
             run(args)?

@@ -1,0 +1,16 @@
+namespace bloodshot
+
+test "the manual" {
+    assert manual_text().contains("\x1b[1mSet\x1b[0m <setting> <value>")
+    assert manual_text().contains("LoopOffset\x1b[0m <float>%")
+    let page = manual_roff("1.2.3")
+    assert page.starts_with(".TH SHOT 1")
+    assert page.contains(".SH SETTINGS")
+    assert page.contains("\\fBshot serve\\fR")
+    assert !page.contains("%shot")
+}
+
+test "completions" {
+    for shell in ["bash", "zsh", "fish"] { assert completion_for(shell).is_some() }
+    assert completion_for("tcsh").is_none()
+}

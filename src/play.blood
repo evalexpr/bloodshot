@@ -44,7 +44,7 @@ priv fn Log.command(l: Log, c: Command, hidden: bool) needs { std.sys.Stdio } {
 }
 
 /// Where frames and intermediate files are kept, made unique for the run.
-priv fn make_scratch() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fault } {
+pub fn make_scratch() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fault } {
     let base = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
     let dir = std.path.join(base, "bloodshot-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
     try { std.sys.Fs.create_dir_mode(dir, 0o700)? } catch {
@@ -321,8 +321,9 @@ priv fn produce(take: Take, o: Options, dir: str, move fonts: Fonts, grid: Grid,
     }
 }
 
-/// Plays a parsed tape. `outputs`, if any, replace the videos it asks for.
-pub fn play(tape: Vec<Command>, outputs: Vec<str>, log: Log) needs { Studio } fails { Fault } {
+/// Plays a parsed tape. `outputs`, if any, replace the videos it asks for. Returns the path of the
+/// GIF, which is empty if none was made.
+pub fn play(tape: Vec<Command>, outputs: Vec<str>, log: Log) -> str needs { Studio } fails { Fault } {
     if std.sys.which("ffmpeg", .BinaryOnly).is_none() {
         fail Fault { msg: "ffmpeg is not installed. Install it from https://ffmpeg.org" }
     }
@@ -356,4 +357,5 @@ pub fn play(tape: Vec<Command>, outputs: Vec<str>, log: Log) needs { Studio } fa
         for path in outputs { o.outputs.set(extension_of(path), path) }
     }
     produce(take, o, dir, move fonts, grid, log)?
+    o.outputs.gif.clone()
 }

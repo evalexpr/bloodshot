@@ -13,10 +13,10 @@ That is `shot` recording itself, from
 
 ## Build and try it
 
-Needs Blood 0.0.19, Pango and FFmpeg. Tested on macOS only.
+Needs Blood 0.0.19, Pango, libssh and FFmpeg. Tested on macOS only.
 
 ```sh
-brew install pango ffmpeg
+brew install pango libssh ffmpeg
 
 git clone https://github.com/evalexpr/bloodshot.git
 cd bloodshot
@@ -36,12 +36,40 @@ libraries were built for another macOS version, which is harmless.
 ./shot demo.tape                     # play it and make its outputs
 ./shot demo.tape -o demo.mp4         # make this video instead of the tape's
 ./shot -q < demo.tape                # from standard input, printing only errors
+./shot record > demo.tape            # write a tape of what you do in a shell
 ./shot validate *.tape               # check tapes without running them
 ./shot themes                        # list the 348 color themes
+./shot manual                        # everything else
 ```
 
 A tape runs real commands with your permissions, so read one before you play
 it.
+
+`./shot completion zsh` writes completions, also for bash and fish.
+
+### Publish a GIF
+
+```sh
+./shot publish demo.gif              # upload it and print its address
+./shot --publish demo.tape           # play a tape, then upload its GIF
+```
+
+This uses Charm's own service, vhs.charm.sh. Anyone with the address can see the
+GIF.
+
+### Play tapes over SSH
+
+```sh
+VHS_AUTHORIZED_KEYS_PATH=~/.ssh/authorized_keys ./shot serve
+
+# From elsewhere
+ssh -p 1976 localhost < demo.tape > demo.gif
+```
+
+A tape can run any command, so this gives a shell to everyone it lets in.
+Without `VHS_AUTHORIZED_KEYS_PATH` that is anyone who can connect. It listens on
+localhost unless `VHS_HOST` says otherwise; the manual lists the other
+variables, which are those of VHS.
 
 ## Write a tape
 
@@ -89,7 +117,8 @@ blood test
 
 This needs bash and FFmpeg. The tests type a few harmless commands of their own
 into a shell. One plays a whole tape and checks the pixels of the GIF, video
-and screenshot that come out.
+and screenshot that come out. Others publish to an SSH server inside the test,
+so nothing is uploaded.
 
 Bloodshot was also compared by hand with VHS at commit `7952ba1` (2.0.1), on a
 handful of tapes written for it:
@@ -110,15 +139,21 @@ Different on purpose:
 - Frames follow a fixed clock. Recordings ran 2 to 5% longer than those of VHS
   in the comparison.
 - `shot new` does not overwrite a tape.
+- `shot record` also understands Home, End, Shift+Tab, Alt and Ctrl with arrows,
+  and the arrow keys as zsh sends them.
+- `shot serve` stops a tape when its client hangs up. Lines with options in an
+  `authorized_keys` file, such as `command="..."`, are ignored.
+- There is no reminder about vhs.charm.sh after each recording.
 
 Not quite the same:
 
 - Characters missing from your font can come from another fallback font.
-- The cursor stops blinking once a program resets its style (`CSI 0 SP q`).
+- `publish` has been tested against a server of our own, but not yet with a real
+  upload to vhs.charm.sh.
 
 Not supported:
 
-- The `record`, `serve`, `publish` and `man` commands.
+- Completions for PowerShell.
 - Windows. Linux has not been tried, nor have shells other than bash and zsh,
   though the ones VHS knows are set up the same way.
 

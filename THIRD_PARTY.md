@@ -38,5 +38,6 @@ and `src/shapes.blood` are those of [xterm.js](https://github.com/xtermjs/xterm.
 ## Libraries
 
 The `pty`, `vt`, `regex` and `image` packages of [Blood](https://github.com/anomalyco/blood) (MIT,
-Copyright (c) 2026 Anomaly) are built into `shot`. Pango (LGPL), Cairo (LGPL or MPL) and HarfBuzz (MIT)
-are linked dynamically, and FFmpeg is run as a separate program. None of these four are distributed here.
+Copyright (c) 2026 Anomaly) are built into `shot`. Pango (LGPL), Cairo (LGPL or MPL), HarfBuzz (MIT)
+and libssh (LGPL) are linked dynamically, and FFmpeg is run as a separate program. None of these five are
+distributed here.
