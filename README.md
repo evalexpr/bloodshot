@@ -148,8 +148,6 @@ Different on purpose:
 Not quite the same:
 
 - Characters missing from your font can come from another fallback font.
-- `publish` has been tested against a server of our own, but not yet with a real
-  upload to vhs.charm.sh.
 
 Not supported:
 
