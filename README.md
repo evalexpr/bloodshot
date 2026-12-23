@@ -62,7 +62,7 @@ GIF.
 ```sh
 VHS_AUTHORIZED_KEYS_PATH=~/.ssh/authorized_keys ./shot serve
 
-# From elsewhere
+# In another terminal
 ssh -p 1976 localhost < demo.tape > demo.gif
 ```
 
